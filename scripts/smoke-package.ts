@@ -1,7 +1,7 @@
 // Verify the PUBLISHED package entry loads the way Pi loads an installed package:
 // via file-based extension discovery (the extensions/ entry's default export),
 // not the programmatic extensionFactories path. Proves the pi-package manifest +
-// entry file work end-to-end before publishing.
+// entry file work before publishing.
 //
 // Run: node --import tsx scripts/smoke-package.ts
 

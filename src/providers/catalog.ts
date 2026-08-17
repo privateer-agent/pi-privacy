@@ -45,7 +45,7 @@ export const PRIVACY_PROVIDERS: PrivacyProvider[] = [
     // promise. Privateer's in-app ACCOUNT channel offers verified-TEE inference, but
     // pi-privacy only exercises the PUBLIC developer-key channel (sk-priv-…), which is
     // server-proxied: the proxy mediates attestation, so a pi client can't verify the
-    // enclave end-to-end. The public key therefore floors to zdr-policy at runtime (see
+    // enclave itself. The public key therefore floors to zdr-policy at runtime (see
     // effectiveTier) — verified TEE is never claimed from it alone. NOT `attestable`
     // here: pi-privacy does not attest Privateer itself. The account channel (its own
     // OAuth session + account server + sealed relay) lives in the host (privateer-agent),
@@ -57,7 +57,7 @@ export const PRIVACY_PROVIDERS: PrivacyProvider[] = [
     baseUrl: "https://api.privateer.pro/v1",
     api: "openai-completions",
     keyEnv: "${PRIVATEER_API_KEY}",
-    note: "privateer.pro → API keys (sk-priv-…). Public developer key is server-proxied, zero-retention by policy (NOT TEE-attested end-to-end here); verified TEE is the in-app account channel.",
+    note: "privateer.pro → API keys (sk-priv-…). Public developer key is server-proxied, zero-retention by policy (NOT TEE-attested here); verified TEE is the in-app account channel.",
   },
   {
     id: "tinfoil",

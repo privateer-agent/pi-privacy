@@ -1,5 +1,5 @@
 // Live extension smoke — load makePiPrivacyExtension through Pi's REAL resource
-// loader and confirm it registers the config-only providers end-to-end (the
+// loader and confirm it registers the config-only providers (the
 // pending-registration → model-registry pipeline), with no error diagnostics.
 // No network / no turn: this isolates "does the extension wire into Pi correctly".
 //

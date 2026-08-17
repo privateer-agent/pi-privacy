@@ -61,7 +61,7 @@ async function main() {
   console.log(`  Tinfoil verified TEE (both transports green) .. ${tinfoilOk ? "PASS ✅" : "FAIL ❌"}`);
   console.log(`  NEAR attestation reachable (green/yellow) ..... ${nearOk ? "PASS ✅" : "WARN ⚠️  (" + nearPosture + ")"}`);
   console.log(tinfoilOk
-    ? "\n  → real enclave SPKI verified end-to-end; the attestation engine is live."
+    ? "\n  → real enclave SPKI verified; the attestation engine is live."
     : "\n  → Tinfoil did not verify green; inspect above.");
   // Hard gate on Tinfoil only (NEAR model id / posture is informational).
   process.exit(tinfoilOk ? 0 : 1);

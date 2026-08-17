@@ -22,7 +22,7 @@ export function effectiveTier(
   }
   // Privateer: the tee-verified ceiling is reachable ONLY through the in-app account
   // channel. The public developer key (sk-priv-…) is server-proxied — the proxy
-  // mediates attestation, so we can't verify the enclave end-to-end — and floors to
+  // mediates attestation, so we can't verify the enclave itself — and floors to
   // zdr-policy. Never claim tee-verified from the public key alone.
   if (p.postureAware && p.id === "privateer") {
     return opts.verifiedTee ? "tee-verified" : "zdr-policy";
