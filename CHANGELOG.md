@@ -4,6 +4,41 @@ All notable changes to **pi-privacy** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] — 2026-08-18
+
+Precision release. Every change here is about the same failure: a gate that fires on a
+filename is a gate you learn to dismiss — and under `piiUnattended` it doesn't ask at
+all, it silently rewrites the payload, so the model reads `«email»` where the code said
+`logo@2x.png`.
+
+### Fixed
+
+- **Structured detection no longer fires on five shapes that are not PII.** Each guard
+  refuses a reading that is *impossible* for the type, never one that is merely unlikely:
+  - `logo@2x.png`, `hero@3x.webp` — an email whose domain ends in a suffix that is not a
+    real TLD. Bounded deliberately: `.md`, `.sh`, `.ai`, `.py`, `.rs`, `.zip` and `.mov`
+    all resolve on the public internet, so an address at one of them is still a hit.
+  - `typescript@5.4.0-beta.rc` — an npm spec, i.e. an "address" whose domain is a
+    version. Numeric labels only, so `billing@1and1.com` is untouched.
+  - `1.2.3.4.5`, `v1.2.3.4` — a dotted run longer than a quad is an OID or a version,
+    not an address. A bare `8.0.0.0` is indistinguishable from an address and still
+    fires; the allowlist is the answer there.
+  - `AB:CD:EF:01:23:45:67:89:…` — a MAC is exactly six octets, so a hex run that
+    continues on either side is a certificate fingerprint or a hex dump.
+  - `9111111111111117` — Luhn alone accepts about one random digit run in ten. A card
+    also has an issuer digit (2–6) and an issued length (13/14/15/16/19), so an order id
+    or a concatenated timestamp stops being "a card number". Every network's test number
+    still lands.
+  - A phone-shaped run *inside* a longer digit run (`1234-567-8901`) is an id.
+
+### Added
+
+- **`piiAllow` accepts a live `() => readonly string[]`**, the same shape `piiUnattended`
+  already had. A host that lets its user allowlist a value mid-session ("that string is a
+  filename — stop masking it") now has it apply on the next turn instead of the next
+  launch. The compile is memoized on the entry list, so the steady state is one string
+  compare per scan.
+
 ## [0.12.0] — 2026-08-04
 
 Housekeeping release: no new guard, one guard that now fires where it used to stay
@@ -424,6 +459,7 @@ binding depends on.
   NEAR AI (report-body over HTTPS), observable ZDR enforcement for OpenRouter, on-device
   detection for loopback endpoints, and the `/verify` command.
 
+[0.13.0]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.13.0
 [0.12.0]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.12.0
 [0.11.0]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.11.0
 [0.10.0]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.10.0

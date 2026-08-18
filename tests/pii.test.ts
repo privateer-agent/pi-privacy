@@ -25,6 +25,56 @@ test("IBAN requires a valid mod-97 checksum; MAC by format", () => {
   assert.ok(detectPii("device 00:1A:2B:3C:4D:5E").some((h) => h.type === "mac"));
 });
 
+// ── precision guards ─────────────────────────────────────────────────────────
+// Each case here is a shape the gate USED to fire on. They matter twice over: an
+// alarm on a filename is an alarm you learn to dismiss, and under an unattended
+// host (piiUnattended) a false positive is redacted silently — the model then reads
+// «email» where the code said `logo@2x.png`. The paired "still detected" assertions
+// are the other half: a guard that also drops the real value is not a fix.
+
+test("a filename with an @ is not an email, but a real address at a file-shaped TLD is", () => {
+  assert.equal(hasPii("import logo from './assets/logo@2x.png'"), false);
+  assert.equal(hasPii("background: url(hero@3x.webp)"), false);
+  assert.equal(hasPii("npm i typescript@5.4.0-beta.rc"), false);
+  // .md/.sh/.ai/.zip are real TLDs — the guard must not reach them, and a digit-led
+  // mail domain (1and1.com) must survive the version-spec rule.
+  assert.ok(detectPii("ping ops@example.md").some((h) => h.type === "email"));
+  assert.ok(detectPii("billing@1and1.com wrote").some((h) => h.type === "email"));
+});
+
+test("a dotted run longer than a quad is not an address", () => {
+  assert.equal(detectPii("oid 1.2.3.4.5 and 2.16.840.1.101").some((h) => h.type === "ip"), false);
+  assert.equal(detectPii("upgraded to v1.2.3.4 today").some((h) => h.type === "ip"), false);
+  // Still an address in the shapes that are one: mid-sentence, with a port, at a
+  // full stop. (A bare `8.0.0.0` version quad is indistinguishable from an address
+  // and deliberately still fires — the allowlist is the answer there.)
+  assert.ok(detectPii("host 192.168.1.24 on the LAN").some((h) => h.type === "ip"));
+  assert.ok(detectPii("listening on 127.0.0.1:8080").some((h) => h.type === "ip"));
+  assert.ok(detectPii("the server at 10.0.0.5.").some((h) => h.type === "ip"));
+});
+
+test("six hex octets inside a longer run are a fingerprint, not a MAC", () => {
+  assert.equal(hasPii("SHA256 AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89"), false);
+  assert.equal(hasPii("00:11:22:33:44:55:66:77:88:99:aa:bb"), false);
+  assert.ok(detectPii("device 00:1A:2B:3C:4D:5E").some((h) => h.type === "mac"));
+});
+
+test("a card number has an issuer prefix and an issued length, not just a Luhn digit", () => {
+  // Luhn-valid, but no network issues a 9-series number or a 17-digit card.
+  assert.equal(detectPii("order id 9111111111111117").some((h) => h.type === "credit-card"), false);
+  assert.equal(detectPii("ref 12345678901234561 here").some((h) => h.type === "credit-card"), false);
+  // Every network's test number still lands: Visa, Amex (15), Mastercard, Discover.
+  for (const card of ["4242 4242 4242 4242", "378282246310005", "5555555555554444", "6011111111111117"]) {
+    assert.ok(detectPii(`card ${card}`).some((h) => h.type === "credit-card"), card);
+  }
+});
+
+test("a phone number inside a longer digit run is an id", () => {
+  assert.equal(detectPii("ref 1234-567-8901 filed").some((h) => h.type === "phone"), false);
+  assert.ok(detectPii("call (415) 555-2671").some((h) => h.type === "phone"));
+  assert.ok(detectPii("call +1 415-555-2671").some((h) => h.type === "phone"));
+});
+
 test("clean text has no PII", () => {
   assert.equal(hasPii("refactor the auth module and add tests"), false);
   assert.deepEqual(detectPii(""), []);

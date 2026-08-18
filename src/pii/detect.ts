@@ -54,8 +54,25 @@ export const SECRET_TYPES: ReadonlySet<PiiType> = new Set<PiiType>([
 // counted as a phone. Credit-card + phone are validated further below. Several types
 // (api-key) intentionally have multiple pattern entries — detectPii accumulates them
 // under one type.
+//
+// PRECISION GUARDS, AND THE BOUND ON THEM. Several entries carry a `validate` or a
+// lookaround whose only job is to REFUSE a match: `logo@2x.png` is not an email,
+// `1.2.3.4.5` is an OID and not an address, the six hex octets in the middle of a
+// certificate fingerprint are not a MAC, and a 16-digit run that starts with a 9 is
+// not a card number (no issuer does). This matters more than tidiness: a gate that
+// fires on a filename teaches you to dismiss it, and when the host answers the gate
+// unattended (piiUnattended) a false positive silently rewrites a payload nobody
+// asked it to touch.
+//
+// A guard is a hole, exactly like an allowlist entry, so it carries the same
+// discipline as pii/allow.ts: each one refuses a shape that is IMPOSSIBLE for the
+// type (a card IIN, a six-octet MAC), or one whose alternative reading is
+// structurally certain (a dotted run longer than a quad). Nothing is refused for
+// being "probably fine in code" — where a real value and a false positive are
+// genuinely indistinguishable (`8.0.0.0`, a bare `555-867-5309`), the gate still
+// fires and the allowlist is the answer.
 const PATTERNS: { type: PiiType; re: RegExp; validate?: (m: string) => boolean }[] = [
-  { type: "email", re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g },
+  { type: "email", re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, validate: mailboxShaped },
   { type: "ssn", re: /\b\d{3}-\d{2}-\d{4}\b/g },
   // ── secrets (prefix-anchored, high precision) ──────────────────────────────
   // PEM private-key block — match the whole block so redaction removes the key body.
@@ -77,18 +94,67 @@ const PATTERNS: { type: PiiType; re: RegExp; validate?: (m: string) => boolean }
   // ── consumer PII ───────────────────────────────────────────────────────────
   // 13–19 digit runs (optionally space/dash grouped) that pass the Luhn check — this
   // sharply cuts false positives vs "any long number".
-  { type: "credit-card", re: /\b(?:\d[ -]?){13,19}\b/g, validate: luhn },
-  // IPv4 with each octet 0–255.
-  { type: "ip", re: /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g },
+  { type: "credit-card", re: /\b(?:\d[ -]?){13,19}\b/g, validate: cardShaped },
+  // IPv4 with each octet 0–255. The lookarounds keep it out of longer dotted runs —
+  // `1.2.3.4.5` (an OID), `v1.2.3.4` (a version) — see the precision note above.
+  { type: "ip", re: /(?<![\w.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?!\.?\d)/g },
   // IBAN: 2-letter country + 2 check digits + 11–30 alphanumerics, mod-97 validated
   // (cuts false positives on random alphanumeric runs sharply).
   { type: "iban", re: /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/g, validate: ibanValid },
-  // MAC address (colon or dash separated).
-  { type: "mac", re: /\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/g },
+  // MAC address (colon or dash separated). A MAC is exactly six octets, so a run that
+  // CONTINUES on either side is a hex dump or a certificate fingerprint, not an address.
+  { type: "mac", re: /(?<![0-9A-Fa-f][:-])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![:-][0-9A-Fa-f]{2})\b/g },
   // North-American / international-ish phone. Deliberately last + conservative to
   // avoid eating IDs; requires a plausible separator or leading +.
-  { type: "phone", re: /(?:\+\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g },
+  { type: "phone", re: /(?<![\d.])(?:\+\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g },
 ];
+
+// Filename/version extensions that a mail domain's last label can never be. Kept to
+// suffixes that are NOT real TLDs — `.md`, `.sh`, `.ai`, `.py`, `.rs`, `.zip` and
+// `.mov` all resolve on the public internet, so an address at one of them stays a
+// hit even though the string also looks like a file.
+const NOT_A_TLD = new Set([
+  "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "tif", "tiff", "avif",
+  "mp3", "mp4", "wav", "avi", "mkv", "webm", "ogg", "flac",
+  "pdf", "docx", "xlsx", "pptx", "csv", "json", "yaml", "yml", "toml", "xml",
+  "html", "htm", "css", "scss", "sass", "less", "tsx", "jsx", "mjs", "cjs",
+  "java", "php", "sql", "txt", "log", "lock", "exe", "dll", "dmg", "iso",
+  "tar", "gz", "tgz", "bz2", "rar", "woff", "woff2", "ttf", "otf", "eot",
+  "bak", "tmp", "swp", "map", "min", "snap", "patch", "diff",
+]);
+
+// A semver-ish domain: `5.4.0`, `5.4.0-beta.rc`, `2.0.0-rc.1`. This is what an npm
+// spec (`typescript@5.4.0-beta.rc`) looks like once the email pattern has eaten it.
+// Numeric labels only, so real digit-leading mail domains (1and1.com, 23andme.com)
+// are untouched.
+const VERSION_DOMAIN = /^\d+(?:\.\d+)+(?:-[A-Za-z0-9.]+)?$/;
+
+// Is this email-shaped string plausibly a MAILBOX, rather than a file or a package
+// spec that happens to contain an `@`? `logo@2x.png`, `hero@3x.webp` and
+// `typescript@5.4.0-beta.rc` are the shapes this refuses.
+function mailboxShaped(value: string): boolean {
+  const domain = value.slice(value.lastIndexOf("@") + 1).toLowerCase();
+  if (VERSION_DOMAIN.test(domain)) return false;
+  const tld = domain.slice(domain.lastIndexOf(".") + 1);
+  return !NOT_A_TLD.has(tld);
+}
+
+// Card-number lengths that issuers actually mint: 13 (old Visa), 14 (Diners), 15
+// (Amex), 16 (the rest), 19 (Visa/Discover/UnionPay extended). 17 and 18 are not
+// issued by anyone, so a run of that length passing Luhn is a coincidence.
+const CARD_LENGTHS = new Set([13, 14, 15, 16, 19]);
+
+// Luhn alone accepts about one in ten random digit runs, which is how an order id or
+// a concatenated timestamp ends up "a card number". The issuer identifier narrows it
+// further at no cost: every major network starts 2–6 (Amex 3, Visa 4, MC 2/5,
+// Discover/UnionPay 6, Diners 3/5), so a run starting 0, 1, 7, 8 or 9 is not a card.
+function cardShaped(s: string): boolean {
+  const digits = s.replace(/\D/g, "");
+  if (!CARD_LENGTHS.has(digits.length)) return false;
+  const iin = digits.charCodeAt(0) - 48;
+  if (iin < 2 || iin > 6) return false;
+  return luhn(s);
+}
 
 function luhn(s: string): boolean {
   const digits = s.replace(/\D/g, "");

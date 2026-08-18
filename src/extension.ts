@@ -30,7 +30,7 @@ import {
   type PiiHit,
   type PiiType,
 } from "./pii/detect.ts";
-import { compileAllow } from "./pii/allow.ts";
+import { type AllowMatcher, compileAllow } from "./pii/allow.ts";
 import { assessToolCall, type ToolAssessment } from "./ext/toolgate.ts";
 import {
   rankSurface,
@@ -118,11 +118,27 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
     // PII it was made about, and a NEW type (or one more of a type) prompts again.
     let piiSeen: Map<PiiType, number> = new Map();
     let piiLastAction: "send" | "redact" | undefined;
-    // The allowlist matcher — values this session doesn't treat as PII at all.
-    const piiAllowed = compileAllow(piiAllow, {
-      defaults: piiAllowDefaults,
-      warn: (m) => console.warn(`[pi-privacy] ${m}`),
-    });
+    // The allowlist matcher — values this session doesn't treat as PII at all. Read
+    // LIVE (like piiUnattended) so a host that lets its user allowlist a value
+    // mid-session applies it on the next turn rather than the next launch; the
+    // compile is memoized on the entry list, so the steady state is one string
+    // compare per scan and a warn about a bad entry is not repeated every turn.
+    const piiAllowEntries = (): readonly string[] =>
+      (typeof piiAllow === "function" ? piiAllow() : piiAllow) ?? [];
+    let allowKey: string | undefined;
+    let allowMatcher: AllowMatcher | undefined;
+    const piiAllowed: AllowMatcher = (type, value) => {
+      const entries = piiAllowEntries();
+      const key = entries.join("\u0000");
+      if (key !== allowKey || !allowMatcher) {
+        allowKey = key;
+        allowMatcher = compileAllow(entries, {
+          defaults: piiAllowDefaults,
+          warn: (m) => console.warn(`[pi-privacy] ${m}`),
+        });
+      }
+      return allowMatcher(type, value);
+    };
     const scanOpts = { allow: piiAllowed };
     // Session decision for the tool-exfil gate (allow egress with sensitive data).
     let toolAllow = false;

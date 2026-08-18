@@ -101,7 +101,12 @@ export interface PiPrivacyOptions {
   // full of commit trailers and doc snippets prompt on every single turn. Suppressed
   // matches are still counted and shown in the prompt's detail view, never hidden.
   // A project-local config file may NOT add entries (see the trust floor in config.ts).
-  piiAllow?: string[];
+  //
+  // A FUNCTION is read live, on every scan, exactly like piiUnattended: a host that
+  // lets its user allowlist a value mid-session ("that string is a filename, stop
+  // masking it") needs the next turn to honour it, not the next launch. The list is
+  // recompiled only when its contents actually change.
+  piiAllow?: string[] | (() => readonly string[]);
   // Include the built-in reserved-shape allowlist above (default true). Set false to
   // gate on example.com/loopback/no-reply addresses too.
   piiAllowDefaults?: boolean;
@@ -180,5 +185,10 @@ export interface PiPrivacyOptions {
 }
 
 // The subset of options zero-code config (env vars + JSON file) may set: everything
-// except the code-only boundary above.
-export type ConfigurableOptions = Omit<PiPrivacyOptions, CodeOnlyOption>;
+// except the code-only boundary above. `piiAllow` narrows back to a plain list here:
+// JSON and an env var can only ever express one, and leaving the live-function half of
+// the union in the config type would make every consumer of a loaded config handle a
+// shape the loader cannot produce.
+export type ConfigurableOptions = Omit<PiPrivacyOptions, CodeOnlyOption | "piiAllow"> & {
+  piiAllow?: string[];
+};

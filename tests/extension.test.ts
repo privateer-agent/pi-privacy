@@ -259,6 +259,26 @@ test("PII gate: allowlisted values don't count, don't prompt, and aren't redacte
   assert.doesNotMatch(JSON.stringify(out2), /stranger@other\.com/);
 });
 
+test("PII gate: a FUNCTION allowlist is read live, so an entry added mid-session applies", async () => {
+  const pi = fakePi();
+  let asks = 0;
+  const ctx = { hasUI: true, ui: { select: async () => (asks++, "Redact PII") } };
+  // The host's own list, which its user can add to while the session runs.
+  const allow: string[] = [];
+  makePiPrivacyExtension({ installDispatcher: false, piiAllow: () => allow })(pi as any);
+  pi.handlers["model_select"]({ model: { provider: "openrouter", id: "m" } }, {});
+
+  const payload = () => ({ messages: [{ role: "user", content: "ping ops@acme.com" }] });
+  const before = await pi.handlers["before_provider_request"]({ payload: payload() }, ctx);
+  assert.equal(asks, 1, "not allowlisted yet — the gate asks");
+  assert.doesNotMatch(JSON.stringify(before), /ops@acme\.com/);
+
+  allow.push("@acme.com"); // `/privacy allow @acme.com`, mid-session
+  const after = await pi.handlers["before_provider_request"]({ payload: payload() }, ctx);
+  assert.equal(asks, 1, "the new entry applies without a relaunch — no second prompt");
+  assert.match(JSON.stringify(after ?? payload()), /ops@acme\.com/, "and the value is left alone");
+});
+
 test("PII gate: unattended swallows the prompt — auto-redacts, sends, surfaces a notice", async () => {
   const pi = fakePi();
   let asks = 0;

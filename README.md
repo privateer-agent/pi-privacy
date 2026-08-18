@@ -188,6 +188,13 @@ to fire on **what you haven't already answered**:
   the allowlist suppressed. Masking is one-way: enough to recognize your own fixture,
   never enough to reconstruct from a screenshot. Types where every digit matters (SSN,
   card, IBAN) show a count and nothing else.
+- **It refuses the shapes that only look like PII.** `logo@2x.png` is not an email,
+  `typescript@5.4.0-beta.rc` is not an email, `1.2.3.4.5` is an OID and not an address,
+  six hex octets inside a longer run are a fingerprint and not a MAC, and a Luhn-valid
+  `9111111111111117` is not a card (no issuer starts with 9). Each guard refuses a
+  reading that is *impossible* for the type — where a real value and a false positive are
+  genuinely indistinguishable (a bare `8.0.0.0`, a bare `555-867-5309`), it still fires
+  and `piiAllow` is the answer.
 - **`piiAllow` — things that aren't PII here.** Pattern detection fires on anything
   email-*shaped*, which in a repository means commit trailers, doc snippets and config
   hosts. Entries: `me@acme.com` (exact, `*` globs), `@acme.com` / `acme.com` (that domain
@@ -199,6 +206,10 @@ to fire on **what you haven't already answered**:
   Private LAN ranges (`10/8`, `192.168/16`, `172.16/12`) deliberately are **not** — those
   identify a real host on a real network. Turn the built-ins off with
   `piiAllowDefaults: false`.
+
+  `piiAllow` also accepts a live `() => readonly string[]`, like `piiUnattended`: a host
+  whose user can allowlist a value mid-session gets it applied on the next turn rather
+  than the next launch.
 
   An allowlist only ever *removes* detection, so it is bounded on purpose: a bare `*` is
   refused, suppressed matches are still **counted and shown** in the detail view rather
