@@ -3,7 +3,8 @@
 // Wires the package together: installs the attestation dispatcher at extension-init
 // (spike-proven to intercept provider TLS from here), registers the config-only
 // privacy providers, patches venice / OpenRouter requests, tracks the current model
-// to compute its posture, and adds a `/verify` command.
+// to compute its posture, and adds the commands: `/verify`, `/surface`, `/models`,
+// and `/pii` — the one lever the user can move mid-session.
 //
 // This file is deliberately WIRING ONLY. Anything that can be a pure function of its
 // inputs lives next door and is unit-tested there: the option shape in options.ts,
@@ -31,6 +32,7 @@ import {
   type PiiType,
 } from "./pii/detect.ts";
 import { type AllowMatcher, compileAllow } from "./pii/allow.ts";
+import { runPiiCommand, PII_COMMAND_WORDS, type PiiMode } from "./pii/command.ts";
 import { assessToolCall, type ToolAssessment } from "./ext/toolgate.ts";
 import {
   rankSurface,
@@ -64,6 +66,15 @@ function isVerifiedPrivate(tier: PrivacyTier | undefined): boolean {
   return tier === "tee-verified" || tier === "local";
 }
 
+// What each /pii word does, shown inline in the argument autocomplete.
+const PII_WORD_HELP: Record<(typeof PII_COMMAND_WORDS)[number], string> = {
+  off: "bypass the PII gate for this session (credentials still gated)",
+  warn: "ask before PII goes down an unverified channel",
+  redact: "mask PII before send, without asking",
+  on: "restore the configured policy",
+  status: "what is in force right now",
+};
+
 export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
   const {
     installDispatcher = true,
@@ -87,6 +98,8 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
     modelPickerCommand = "models",
     toolSurfacePolicy = "warn",
     toolSurfaceCommand = "surface",
+    piiCommand = true,
+    piiCommandName = "pii",
     resolveTier,
     privateerVerifiedTee = false,
   } = opts;
@@ -107,6 +120,21 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
     let currentTier: PrivacyTier | undefined;
     // Session PII decision so we don't re-prompt every turn once the user has chosen.
     let piiChoice: "ask" | "send" | "redact" = "ask";
+    // The PII policy IN FORCE, which is the configured one until `/pii` overrides it
+    // for this session. Read through piiMode() at every gate rather than captured
+    // once, so the command takes effect on the very next turn — a bypass that only
+    // applied to requests made after some other event would be a bypass you can't
+    // trust. Session-scoped by construction: nothing here is written to disk.
+    let piiSession: PiiMode | undefined;
+    const piiMode = (): PiiMode => piiSession ?? piiPolicy;
+    // The BYPASS the user typed — deliberately `piiSession`, not `piiMode()`. A
+    // configured `piiPolicy: "off"` turns off the outbound gate and nothing else: the
+    // tool and downgrade guards were always independent of it (a TEE model doesn't
+    // stop a tool exfiltrating, and neither does a PII policy). Only an explicit
+    // `/pii off` — a person saying "the PII in this session is mine to send" — widens
+    // to those. CREDENTIALS keep their gates either way; see pii/command.ts for why
+    // that line is where it is.
+    const piiBypassed = (): boolean => piiSession === "off";
     // Live unattended signal — read at gate time, every time, because hosts flip it
     // mid-session (privateer's shift+tab no-quarter toggle).
     const piiUnattendedNow = (): boolean =>
@@ -352,6 +380,10 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
       if (downgradePolicy === "off" || downgradeHandled) return;
       const a = assessDowngrade(previousTier, toTier, contextHits);
       if (!a.downgrade || a.severity === "none") return;
+      // Bypassed: a downgrade carrying only PII is no longer a question — the user
+      // already answered it for this session. One carrying a CREDENTIAL still is.
+      // Not latched, so if a credential shows up later the guard is still armed.
+      if (piiBypassed() && a.severity !== "secret") return;
       downgradeHandled = true; // one prompt per transition
 
       const label = currentProviderId
@@ -451,10 +483,10 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
 
       // PII gate: only below a VERIFIED-private tier (TEE-verified/local are safe —
       // the provider can't read the data), and only where we can actually prompt.
-      if (piiPolicy !== "off" && !isVerifiedPrivate(currentTier)) {
+      if (!piiBypassed() && !isVerifiedPrivate(currentTier)) {
         if (hits.length > 0) {
           let action: "send" | "redact" =
-            piiChoice !== "ask" ? piiChoice : piiPolicy === "redact" ? "redact" : "send";
+            piiChoice !== "ask" ? piiChoice : piiMode() === "redact" ? "redact" : "send";
           // What is new since the last decision. Nothing new → the previous answer
           // still applies and we stay quiet; the moment something appears that was
           // never answered for, we ask again.
@@ -462,7 +494,7 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
           const decided = piiChoice !== "ask" ? piiChoice : piiLastAction;
           if (fresh.length === 0 && decided) action = decided;
 
-          if (fresh.length > 0 && piiChoice === "ask" && piiPolicy === "warn" && piiUnattendedNow()) {
+          if (fresh.length > 0 && piiChoice === "ask" && piiMode() === "warn" && piiUnattendedNow()) {
             // Unattended (the host's no-quarter / step-away switch): nobody is at the
             // keyboard to answer, so the question is swallowed the SAFE way — redact
             // and send — and the decision surfaces as OUTPUT instead of a prompt:
@@ -475,7 +507,7 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
               `Best-effort structured detection only, not a guarantee.`;
             const rendered = renderPiiAutoRedact?.(notice);
             notify(ctx, rendered ?? notice, rendered ? "info" : "warning");
-          } else if (fresh.length > 0 && piiChoice === "ask" && piiPolicy === "warn" && canPrompt(ctx)) {
+          } else if (fresh.length > 0 && piiChoice === "ask" && piiMode() === "warn" && canPrompt(ctx)) {
             const tierLabel = TIERS[currentTier ?? "standard"].label;
             const kind = hasSecrets(hits) ? "secrets/PII" : "structured PII";
             const again = piiLastAction ? ` (${summarizePii(fresh)} new since your last answer)` : "";
@@ -557,6 +589,12 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
       return { warning, reason, secret };
     };
 
+    // Does this verdict still gate, given the session's PII mode? `/pii off` is the
+    // user saying the PII in this session is theirs to send — so a PII-only verdict
+    // stops prompting. A CREDENTIAL heading off this machine is a different fact, and
+    // no answer about PII was an answer about that.
+    const egressGated = (v: EgressVerdict): boolean => v.secret || !piiBypassed();
+
     // One decision path for both callers: one session latch, one set of prompts, one
     // no-UI fallback — so a ! command can't be judged more leniently than the same
     // command run by the model.
@@ -608,7 +646,10 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
       // than no ledger. Pure and cheap; nothing acts on it below unless the gate is on.
       const v = egressVerdict(assessment, name, event?.input);
       let blocked = false;
-      if (toolExfilPolicy !== "off" && v) blocked = (await decideEgress(v, ctx)) === "block";
+      if (toolExfilPolicy !== "off" && v && egressGated(v)) blocked = (await decideEgress(v, ctx)) === "block";
+      // The ledger records what the call CARRIED, not what the gate did about it: a
+      // bypassed session still reports the PII that went out, or `/pii off` would
+      // quietly rewrite the session's own history of itself.
       if (surfaceOn) recordEgress(ledger, name, assessment, { pii: !!v, blocked });
       if (blocked) return { block: true, reason: v!.reason };
       return;
@@ -628,7 +669,7 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
       const assessment = assessToolCall("bash", { command });
       const v = egressVerdict(assessment, "this ! command", { command });
       let blocked = false;
-      if (toolExfilPolicy !== "off" && v) blocked = (await decideEgress(v, ctx)) === "block";
+      if (toolExfilPolicy !== "off" && v && egressGated(v)) blocked = (await decideEgress(v, ctx)) === "block";
       // Attributed to "! command", not "bash": the ledger reports what the SESSION
       // did, and a command you typed is a different fact from one the model issued.
       if (surfaceOn) recordEgress(ledger, "! command", assessment, { pii: !!v, blocked });
@@ -786,6 +827,48 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
           }
         },
       });
+
+      // ── the PII lever (/pii) ──────────────────────────────────────────────────
+      // The only control in this package the USER can move mid-session. Everything
+      // else is decided before launch, which is the wrong end of the day for "this
+      // fixture file is all email-shaped strings and I know what I'm sending".
+      // Without it the pressure lands on the prompt instead — and a prompt people
+      // dismiss on reflex protects nothing, in this session or the next one.
+      if (piiCommand) {
+        pi.registerCommand(piiCommandName, {
+          description: "Set or bypass the PII gate for this session (off | warn | redact | on | status)",
+          handler: (args, ctx) => {
+            const out = runPiiCommand(args, {
+              configured: piiPolicy,
+              session: piiSession,
+              toolExfilPolicy,
+              toolResultPolicy,
+              downgradePolicy,
+              commandName: piiCommandName,
+            });
+            piiSession = out.session;
+            if (out.changed) {
+              // A new instruction REPLACES the old answers rather than layering on
+              // them: coming back to "warn" after a bypass has to re-ask about the
+              // PII that went out unasked, or the gate would report a clean session
+              // it never actually gated.
+              piiChoice = "ask";
+              piiSeen = new Map();
+              piiLastAction = undefined;
+            }
+            ctx.ui?.notify?.(out.message, out.level);
+          },
+          // Hint the words rather than making the user find them in a README.
+          getArgumentCompletions: (prefix) => {
+            const p = prefix.trim().toLowerCase();
+            return PII_COMMAND_WORDS.filter((w) => w.startsWith(p)).map((w) => ({
+              value: w,
+              label: w,
+              description: PII_WORD_HELP[w],
+            }));
+          },
+        });
+      }
 
       // The full tool-surface listing (phase 1 of the surface axis): every tool by
       // provenance, plus egress actually observed. Report-only.

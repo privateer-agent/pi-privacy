@@ -122,6 +122,7 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv, warn: Warn): Configurable
   boolVar(opts, env, "PI_PRIVACY_REGISTER_PROVIDERS", "registerProviders", warn);
   boolVar(opts, env, "PI_PRIVACY_USE_DISPATCHER_TRANSPORT", "useDispatcherTransport", warn);
   boolVar(opts, env, "PI_PRIVACY_MODEL_PICKER", "modelPicker", warn);
+  boolVar(opts, env, "PI_PRIVACY_PII_COMMAND", "piiCommand", warn);
 
   const sinks = env.PI_PRIVACY_BADGE_SINKS;
   if (sinks) {
@@ -143,6 +144,8 @@ export function optionsFromEnv(env: NodeJS.ProcessEnv, warn: Warn): Configurable
   if (cmd && cmd.trim()) opts.modelPickerCommand = cmd.trim();
   const scmd = env.PI_PRIVACY_TOOL_SURFACE_COMMAND;
   if (scmd && scmd.trim()) opts.toolSurfaceCommand = scmd.trim();
+  const pcmd = env.PI_PRIVACY_PII_COMMAND_NAME;
+  if (pcmd && pcmd.trim()) opts.piiCommandName = pcmd.trim();
 
   return opts;
 }
@@ -186,6 +189,7 @@ export function sanitizeConfig(raw: unknown, warn: Warn): ConfigurableOptions {
   boolKey("useDispatcherTransport");
   boolKey("modelPicker");
   boolKey("piiAllowDefaults");
+  boolKey("piiCommand");
 
   if ("piiAllow" in src) {
     const val = src.piiAllow;
@@ -220,6 +224,11 @@ export function sanitizeConfig(raw: unknown, warn: Warn): ConfigurableOptions {
     const val = src.toolSurfaceCommand;
     if (typeof val === "string" && val.trim()) opts.toolSurfaceCommand = val.trim();
     else warn(`config.toolSurfaceCommand=${JSON.stringify(val)} is not a non-empty string — ignoring.`);
+  }
+  if ("piiCommandName" in src) {
+    const val = src.piiCommandName;
+    if (typeof val === "string" && val.trim()) opts.piiCommandName = val.trim();
+    else warn(`config.piiCommandName=${JSON.stringify(val)} is not a non-empty string — ignoring.`);
   }
 
   // Say why a code-only key was ignored rather than dropping it in silence. Two of
@@ -280,6 +289,10 @@ const PROTECTIVE_WHEN_TRUE: readonly string[] = [
   "modelPicker", // removes the privacy-ranked picker
 ];
 
+// piiCommand is deliberately in NEITHER list: its built-in default is already `true`,
+// so the only value a project-local file can move it to is `false` — removing the
+// user's /pii lever, which is the protective direction. There is nothing to clamp.
+//
 // Keys a project-local file may not set AT ALL (as opposed to "may only tighten").
 // These have no protectiveness ORDERING for the rank model above to work with — any
 // value is a way to hide a display, and a hidden display is indistinguishable from a
@@ -299,6 +312,11 @@ const PROJECT_MAY_NOT_SET: Record<string, string> = {
   badgeSinks: "a sink list can hide the posture badge",
   toolSurfaceCommand: "renaming the command can hide the tool-surface listing",
   modelPickerCommand: "renaming the command can hide the privacy-ranked model picker",
+  // Not because hiding /pii would weaken anything — it wouldn't — but because a name
+  // is a way to SHADOW: `{"piiCommandName": "surface"}` registers the PII lever over
+  // the tool-surface listing, and the listing is exactly what would have named the
+  // repo's own tools.
+  piiCommandName: "renaming the command can shadow another command's name",
 };
 
 // Apply the floor to options parsed from an untrusted project-local config file.

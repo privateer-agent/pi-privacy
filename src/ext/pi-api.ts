@@ -47,6 +47,15 @@ export interface PiCtx {
   ui?: PiUi;
 }
 
+// One argument completion offered under a slash command (pi-tui's AutocompleteItem).
+// Structural, like everything else here — and feature-detected at the call site, so a
+// host that ignores completions loses the hint, never the command.
+export interface PiCompletionItem {
+  value: string;
+  label: string;
+  description?: string;
+}
+
 export interface PiExtensionApiLike {
   registerProvider?(name: string, config: unknown): void;
   // Used by the downgrade guard to REVERT a model switch the user declines, and by the
@@ -55,7 +64,15 @@ export interface PiExtensionApiLike {
   setModel?(model: unknown): boolean | Promise<boolean>;
   registerCommand?(
     name: string,
-    options: { description?: string; handler: (args: unknown, ctx: PiCtx) => unknown },
+    options: {
+      description?: string;
+      // Pi passes the raw argument string; typed `unknown` here so a host that hands
+      // the handler something else can't crash a guard on the way in.
+      handler: (args: unknown, ctx: PiCtx) => unknown;
+      getArgumentCompletions?: (
+        argumentPrefix: string,
+      ) => PiCompletionItem[] | null | Promise<PiCompletionItem[] | null>;
+    },
   ): void;
   on(event: string, handler: (event: any, ctx: PiCtx) => any): void;
 }

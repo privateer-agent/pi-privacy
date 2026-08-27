@@ -255,6 +255,33 @@ test("env vars are never clamped — a repo cannot set them", () => {
   assert.equal(msgs.length, 0);
 });
 
+// ── the /pii lever ───────────────────────────────────────────────────────────
+
+test("piiCommand + piiCommandName are settable from env and JSON", () => {
+  const msgs: string[] = [];
+  const warn = (m: string) => msgs.push(m);
+  assert.deepEqual(
+    optionsFromEnv({ PI_PRIVACY_PII_COMMAND: "false", PI_PRIVACY_PII_COMMAND_NAME: " privacy " } as any, warn),
+    { piiCommand: false, piiCommandName: "privacy" },
+  );
+  assert.deepEqual(sanitizeConfig({ piiCommand: true, piiCommandName: "pii" }, warn), {
+    piiCommand: true,
+    piiCommandName: "pii",
+  });
+  assert.equal(msgs.length, 0);
+});
+
+// The lever's default is already `true`, so the only direction a project-local file
+// can move it is `false` — taking the bypass AWAY, which needs no floor. Renaming it
+// does need one: a name is how you SHADOW another command.
+test("floor: a project-local config may remove the /pii lever but not rename it", () => {
+  assert.deepEqual(clampProjectConfig({ piiCommand: false }, () => {}), { piiCommand: false });
+  const msgs: string[] = [];
+  assert.deepEqual(clampProjectConfig({ piiCommandName: "surface" }, (m) => msgs.push(m)), {});
+  assert.match(msgs[0], /piiCommandName/);
+  assert.match(msgs[0], /shadow another command/);
+});
+
 // ── the tool-surface axis: config + the project-trust floor ──────────────────
 
 test("toolSurfacePolicy + toolSurfaceCommand are settable from env and JSON", () => {

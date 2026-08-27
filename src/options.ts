@@ -110,6 +110,21 @@ export interface PiPrivacyOptions {
   // Include the built-in reserved-shape allowlist above (default true). Set false to
   // gate on example.com/loopback/no-reply addresses too.
   piiAllowDefaults?: boolean;
+  // Register the `/pii` command (default true): the user's own lever on the PII gate,
+  // at the keyboard — `/pii off` bypasses it for the rest of the session, `/pii warn`
+  // or `/pii redact` set it, `/pii on` restores the configured policy, `/pii` reports
+  // what is in force. It exists because the alternative is worse: a gate you can only
+  // change by restarting with an env var is a gate people answer "Send as-is" to until
+  // they stop reading it. The bypass is SESSION-scoped, announces exactly what it did
+  // and did NOT lift (credentials leaving via a tool, arriving in a tool result, or
+  // following a downgrade keep their own gates), and never touches what is on disk.
+  // Set false where the PII policy is not the user's to change — a host that must keep
+  // the gate on for compliance reasons removes the lever rather than pretending it
+  // isn't there.
+  piiCommand?: boolean;
+  // The command name the PII lever registers under (default "pii"). A host can rename
+  // it to avoid a clash with another extension.
+  piiCommandName?: string;
   // Show the live posture badge (default true). Updates on model switch + each request
   // so "verified vs asserted" is always glanceable, never on-demand-only.
   showBadge?: boolean;

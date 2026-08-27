@@ -30,6 +30,13 @@ actually observed — with:
 /surface
 ```
 
+When the gate is asking about data you know is yours to send, turn it off for the
+session — and only for the session:
+
+```
+/pii off
+```
+
 ## Configure it — no code required
 
 A marketplace install runs with sensible defaults (warn on PII, warn on tool exfil,
@@ -63,6 +70,8 @@ export PI_PRIVACY_ENFORCE_OPENROUTER_ZDR=true
 | `PI_PRIVACY_PII_POLICY` | `piiPolicy` | `warn` \| `redact` \| `off` |
 | `PI_PRIVACY_PII_ALLOW` | `piiAllow` | comma/space list — `me@acme.com`, `@acme.com`, `10.0.0.0/8`, `ghp_dead*` |
 | `PI_PRIVACY_PII_ALLOW_DEFAULTS` | `piiAllowDefaults` | `true` \| `false` |
+| `PI_PRIVACY_PII_COMMAND` | `piiCommand` | `true` \| `false` (register the `/pii` lever) |
+| `PI_PRIVACY_PII_COMMAND_NAME` | `piiCommandName` | any string (default `pii`) |
 | `PI_PRIVACY_TOOL_EXFIL_POLICY` | `toolExfilPolicy` | `warn` \| `block` \| `off` |
 | `PI_PRIVACY_TOOL_RESULT_POLICY` | `toolResultPolicy` | `warn` \| `redact` \| `off` |
 | `PI_PRIVACY_DOWNGRADE_POLICY` | `downgradePolicy` | `warn` \| `block` \| `off` |
@@ -108,10 +117,13 @@ says so. `toolSurfacePolicy` is the sharpest case: it's the axis that reports to
 project supplied*, so a repo turning it down isn't a hypothetical attack, it's the whole
 attack.
 
-Three keys are dropped from a project-local file **outright** rather than ranked. Two are
-command names — `toolSurfaceCommand` and `modelPickerCommand` — because a rename weakens
-no policy a rank can measure; it just makes `/surface` or `/models` unfindable, which is
-all it needed to do. The third is `piiAllow`: an allowlist only ever *removes* detection,
+Four keys are dropped from a project-local file **outright** rather than ranked. Three are
+command names — `toolSurfaceCommand`, `modelPickerCommand` and `piiCommandName` — because a
+rename weakens no policy a rank can measure; it just makes `/surface` or `/models`
+unfindable, which is all it needed to do, and a rename can *shadow*: `{"piiCommandName":
+"surface"}` registers the PII lever over the tool-surface listing. (`piiCommand` itself
+needs no floor — it defaults to `true`, so the only way a repo can move it is `false`,
+which takes the bypass away.) The fourth is `piiAllow`: an allowlist only ever *removes* detection,
 so `{"piiAllow": ["*@*"]}` is `piiPolicy: "off"` for exactly the data that repo cares
 about, and it would read as a gate that honestly found nothing.
 
@@ -225,6 +237,48 @@ to fire on **what you haven't already answered**:
   plain ones at `warning`). Code-only, not settable from config: it silences a question,
   so only the host that owns the unattended state may assert it. An explicit earlier
   "… + remember for session" answer still wins.
+
+### `/pii` — the off switch, where you can actually reach it
+
+Every other control over this gate is set **before** the session starts — an env var, a
+config file, a code option. That's the wrong end of the day for the case that actually
+happens: you're mid-task, the payload is a fixture full of email-shaped strings, and the
+gate is asking about all of them. Without a lever, the pressure lands on the prompt, and
+a prompt you dismiss on reflex protects nothing — this session or the next one.
+
+```
+/pii off       # bypass it for the rest of this session
+/pii warn      # ask before PII goes down an unverified channel (the default)
+/pii redact    # mask PII before send, without asking
+/pii on        # back to your configured policy
+/pii           # what's in force right now, and where that came from
+```
+
+What `/pii off` does, exactly — and it tells you this when you run it:
+
+- **It's session-scoped.** Nothing is written to disk. `/pii on` restores your configured
+  policy, and so does a restart. A bypass that outlived the session it was typed in would
+  be a config change wearing a command's clothes.
+- **It bypasses PII, not credentials.** The outbound gate stops firing, and a tool call
+  carrying PII but no credential stops prompting. An API key heading off this machine, a
+  credential arriving in a tool result, and a model downgrade carrying one keep their own
+  gates — no answer about PII was an answer about those.
+- **It only claims the guards you actually have.** The confirmation lists what's still on,
+  computed from the policies in force — if you've disabled the tool gate too, it says so
+  rather than reassuring you about a gate that isn't there.
+- **It doesn't rewrite history.** `/surface` still reports the PII that went out while the
+  bypass was on; the ledger records what a call *carried*, not what the gate did about it.
+- **Coming back re-asks.** `/pii on` clears the session's remembered answers, so PII that
+  went out unasked is asked about again — otherwise the gate would report a clean session
+  it never actually gated.
+
+A mistyped word (`/pii of`) changes nothing and restates what's in force: a bypass you
+*think* you turned on is worse than one you didn't.
+
+Config `piiPolicy: "off"` is not this. It disables the outbound gate only — the tool and
+downgrade guards were never downstream of it. Hosts that must keep the gate on (a
+compliance surface, a shared machine) set `piiCommand: false` and the lever isn't
+registered at all, rather than being present and lying about what it does.
 
 **Honesty bound (the whole point):** this is *best-effort structured detection*,
 never a guarantee. It is local + deterministic — it never sends your data to a model to

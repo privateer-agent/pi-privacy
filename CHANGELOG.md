@@ -4,6 +4,63 @@ All notable changes to **pi-privacy** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] — 2026-08-27
+
+The gate gets an off switch you can reach.
+
+### Added
+
+- **`/pii` — the PII gate's off switch, where a user can actually reach it.** Every
+  other control over the gate was set *before* the session started (env var, config
+  file, code option), which is the wrong end of the day for the case that actually
+  happens: mid-task, a payload full of email-shaped fixture strings, and a gate asking
+  about all of them. Without a lever the pressure lands on the prompt — and a prompt
+  people dismiss on reflex protects nothing, in this session or the next one.
+
+  `/pii off` bypasses it for the rest of the session; `/pii warn` / `/pii redact` set
+  it; `/pii on` restores the configured policy; a bare `/pii` reports what is in force
+  and where that came from. Argument completions carry the words, so nobody has to find
+  them in a README.
+
+  The bypass is bounded, and says so when you run it:
+  - **Session-scoped.** Nothing is written to disk; `/pii on` and a restart both undo it.
+  - **PII, not credentials.** The outbound gate stops firing and a tool call carrying PII
+    but no credential stops prompting — while a credential leaving via a tool, arriving
+    in a tool result, or following a model downgrade keeps its own gate. No answer about
+    PII was an answer about those.
+  - **It claims only the guards that exist.** The "still on" list is computed from the
+    policies actually in force, so a session with the tool gate already off is told that,
+    not reassured about a gate it doesn't have.
+  - **It doesn't rewrite history.** `/surface` still reports the PII that went out while
+    the bypass was on — the ledger records what a call *carried*, not what the gate did.
+  - **Coming back re-asks.** Restoring clears the session's remembered answers, so PII
+    that went out unasked is asked about again.
+  - **A mistyped word changes nothing** and restates what is in force. `/pii of` must not
+    leave someone believing the gate is down.
+
+  New options `piiCommand` (default `true`) and `piiCommandName` (default `"pii"`), both
+  settable from zero-code config (`PI_PRIVACY_PII_COMMAND`,
+  `PI_PRIVACY_PII_COMMAND_NAME`). A host that must keep the gate on removes the lever
+  rather than shipping one that lies about what it does. Parsing and message rendering
+  are a pure module (`pii/command.ts`), exported from the package root.
+
+### Changed
+
+- **`piiPolicy: "off"` is now explicitly the outbound gate only.** It always was — the
+  tool-exfil and downgrade guards are deliberately independent of it — and the new
+  bypass is scoped to an explicit `/pii off` rather than to the configured policy, so
+  configuring the request gate off never widens into the guards it was never upstream of.
+  Covered by a test that would have caught the alternative.
+
+- **The project-trust floor covers the new command name.** `piiCommandName` joins
+  `toolSurfaceCommand` and `modelPickerCommand` as a key a project-local
+  `pi-privacy.config.json` may not set at all: `{"piiCommandName": "surface"}` would
+  register the PII lever over the tool-surface listing, which is the same hiding attack
+  in a new shape. `piiCommand` needs no floor — its default is `true`, so the only
+  direction a repo can move it is *away* from the bypass.
+
+247 tests (up from 217).
+
 ## [0.13.0] — 2026-08-18
 
 Precision release. Every change here is about the same failure: a gate that fires on a
@@ -459,6 +516,7 @@ binding depends on.
   NEAR AI (report-body over HTTPS), observable ZDR enforcement for OpenRouter, on-device
   detection for loopback endpoints, and the `/verify` command.
 
+[0.14.0]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.14.0
 [0.13.0]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.13.0
 [0.12.0]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.12.0
 [0.11.0]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.11.0

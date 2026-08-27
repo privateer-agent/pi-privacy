@@ -194,3 +194,16 @@ export {
 // The PII allowlist: values the gate does not treat as PII (reserved example/test
 // domains, loopback addresses, no-reply senders, plus your own entries).
 export { type AllowMatcher, type CompileAllowOptions, compileAllow, DEFAULT_ALLOW } from "./pii/allow.ts";
+
+// The `/pii` lever: parsing and rendering for the session-scoped bypass a user can
+// type mid-session (`/pii off`), plus the words it accepts. Pure — a host that wires
+// its own UI to the same semantics uses these rather than reimplementing them.
+export {
+  type PiiMode,
+  type PiiCommandAction,
+  type PiiCommandState,
+  type PiiCommandOutcome,
+  PII_COMMAND_WORDS,
+  parsePiiCommand,
+  runPiiCommand,
+} from "./pii/command.ts";
