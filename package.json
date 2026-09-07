@@ -1,7 +1,7 @@
 {
   "name": "pi-privacy",
-  "version": "0.14.0",
-  "description": "Privacy posture + TEE attestation for Pi providers: cryptographically verified confidential-enclave (TEE) inference, enforced/labeled zero-data-retention (ZDR), and on-device detection — honestly graded so a verified guarantee never reads like a claimed one.",
+  "version": "0.14.1",
+  "description": "Privacy posture + TEE attestation for Pi providers: verified confidential-enclave inference, enforced/labeled zero-data-retention (ZDR), and on-device PII detection — honestly graded, so a verified guarantee never reads like a claimed one.",
   "type": "module",
   "license": "MIT",
   "author": "Patrick (zahnno)",

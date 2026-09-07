@@ -4,6 +4,24 @@ All notable changes to **pi-privacy** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.1] — 2026-09-07
+
+A description that fits the shelf it sits on.
+
+### Changed
+
+- **The package description now survives the registry's 255-character cut.** At 258
+  characters it was three over, and pi.dev truncates without an ellipsis — so the line
+  ended mid-word at "never reads like a claimed o", turning the one sentence that
+  states the package's whole thesis into a sentence fragment that states nothing. A
+  package arguing that a verified guarantee must not read like a claimed one should
+  not have that clause severed on its own listing page.
+
+  The room came out of redundancy, not substance: `cryptographically` is already
+  carried by *attestation*, and `(TEE)` was expanded four words earlier in the same
+  sentence. Four of the reclaimed characters bought `PII`, so "on-device detection"
+  now says what it detects. 239 characters, sixteen to spare.
+
 ## [0.14.0] — 2026-08-27
 
 The gate gets an off switch you can reach.
@@ -516,6 +534,7 @@ binding depends on.
   NEAR AI (report-body over HTTPS), observable ZDR enforcement for OpenRouter, on-device
   detection for loopback endpoints, and the `/verify` command.
 
+[0.14.1]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.14.1
 [0.14.0]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.14.0
 [0.13.0]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.13.0
 [0.12.0]: https://github.com/privateer-agent/pi-privacy/releases/tag/v0.12.0
