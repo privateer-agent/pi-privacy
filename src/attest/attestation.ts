@@ -147,6 +147,11 @@ export function teePosture(att: Attestation): TeePosture {
 // the key on the connection that served the document proves the channel ends in
 // attested hardware. Pragmatic check — we do NOT re-validate the AMD signature
 // chain or Sigstore measurements (that's github.com/tinfoilsh/tinfoil-cli's job).
+//
+// V3 (asked for with ?nonce=, the only format Tinfoil accepts from 2027-01-16) binds
+// more: report_data is a hash of OUR nonce plus the hashes of a list of the enclave's
+// keys and of its devices. So the key list is only believed once it, the nonce and the
+// hardware report all agree (see interpretTinfoilV3).
 
 export interface TinfoilAttestation {
   host: string; // host the document came from (attestation is per-host, not per-model)
@@ -162,19 +167,24 @@ export interface TinfoilAttestation {
 // SHA-256 of the leaf cert on the connection that served it. Injectable so tests
 // can exercise interpretation without a TLS handshake, and so the connection can be
 // the real inference socket (see dispatcherTransport in ./dispatcher.ts).
-export type TinfoilTransport = (host: string) => Promise<{ doc: unknown; liveTlsKeyFp?: string }>;
+// `nonce` (64 hex) goes on the request as ?nonce=; one that isn't sent can't be answered,
+// and the document is then not confirmed.
+export type TinfoilTransport = (host: string, nonce: string) => Promise<{ doc: unknown; liveTlsKeyFp?: string }>;
+
+export const tinfoilAttestationUrl = (host: string, nonce: string) =>
+  `https://${host}/.well-known/tinfoil-attestation?nonce=${nonce}`;
 
 // Node's fetch never exposes the peer certificate, so the default transport drops
 // to https.request and reads the leaf cert off the socket that delivered the body —
 // the binding is only meaningful against that exact connection.
-export const httpsTransport: TinfoilTransport = (host) =>
+export const httpsTransport: TinfoilTransport = (host, nonce) =>
   new Promise((resolve, reject) => {
-    const url = new URL(`https://${host}/.well-known/tinfoil-attestation`);
+    const url = new URL(tinfoilAttestationUrl(host, nonce));
     const req = httpsRequest(
       {
         hostname: url.hostname,
         port: url.port ? Number(url.port) : 443,
-        path: url.pathname,
+        path: url.pathname + url.search,
         method: "GET",
         timeout: TIMEOUT_MS,
         // Force a fresh connection + full TLS handshake every time. A pooled/
@@ -226,8 +236,9 @@ export async function fetchTinfoilAttestation(
   transport: TinfoilTransport = httpsTransport,
 ): Promise<TinfoilAttestation> {
   const host = new URL(cfg.baseURL ?? TINFOIL_BASE_URL).host;
-  const { doc, liveTlsKeyFp } = await transport(host);
-  return interpretTinfoilDoc(host, doc, liveTlsKeyFp);
+  const nonce = randomBytes(32).toString("hex");
+  const { doc, liveTlsKeyFp } = await transport(host, nonce);
+  return interpretTinfoilDoc(host, doc, liveTlsKeyFp, nonce);
 }
 
 // Turn a raw attestation document into our posture inputs. Pure and lenient: a
@@ -236,7 +247,9 @@ export function interpretTinfoilDoc(
   host: string,
   doc: unknown,
   liveTlsKeyFp?: string,
+  nonce?: string,
 ): TinfoilAttestation {
+  if ((doc as { format?: unknown } | null)?.format === TINFOIL_V3) return interpretTinfoilV3(host, doc, liveTlsKeyFp, nonce);
   const d = (doc ?? {}) as { format?: unknown; body?: unknown };
   const format = typeof d.format === "string" ? d.format : "";
   // Hardware evidence comes from the predicate URL itself (e.g.
@@ -272,6 +285,44 @@ export function interpretTinfoilDoc(
     (attestedTlsKeyFp === liveTlsKeyFp || report.includes(Buffer.from(liveTlsKeyFp, "hex")));
 
   return { host, format, hardware, attestedTlsKeyFp, liveTlsKeyFp, tlsKeyMatched, raw: doc };
+}
+
+const TINFOIL_V3 = "https://tinfoil.sh/predicate/attestation/v3";
+const REPORT_DATA_V1 = "https://tinfoil.sh/report-data/v1";
+
+// report_data = SHA-256(algorithm ‖ nonce ‖ SHA-256(crypto_material) ‖ SHA-256(device_evidence)),
+// zero-padded to 64 bytes. It is recomputed here from the bytes we received and the nonce
+// we sent, never read from the document's own `challenge` or `endorsed` copies.
+function interpretTinfoilV3(host: string, doc: unknown, liveTlsKeyFp?: string, nonce?: string): TinfoilAttestation {
+  const d = doc as { cpu_evidence?: { format?: unknown; report_base64?: unknown }; crypto_material?: unknown; device_evidence?: unknown };
+  const bytes = (v: unknown) => Buffer.from(typeof v === "string" ? v : "", "base64");
+  const sha256 = (...parts: (string | Buffer)[]) => parts.reduce((h, p) => h.update(p), createHash("sha256")).digest();
+
+  const format = typeof d.cpu_evidence?.format === "string" ? d.cpu_evidence.format : "";
+  const report = bytes(d.cpu_evidence?.report_base64);
+  const sevSnp = /sev-snp/i.test(format);
+  const hardware = !report.length ? [] : sevSnp ? ["AMD SEV-SNP"] : /tdx/i.test(format) ? ["Intel TDX"] : [];
+
+  const material = bytes(d.crypto_material);
+  let attestedTlsKeyFp: string | undefined;
+  if (nonce && /^[0-9a-f]{64}$/.test(nonce) && material.length && hardware.length) {
+    const expected = Buffer.concat([
+      sha256(REPORT_DATA_V1, Buffer.from(nonce, "hex"), sha256(material), sha256(bytes(d.device_evidence))),
+      Buffer.alloc(32),
+    ]);
+    // 64 bytes at 0x50 of an SEV-SNP report; at 568 of a TDX quote (48-byte header, then 520 into the body).
+    const at = sevSnp ? 0x50 : 568;
+    if (report.subarray(at, at + 64).equals(expected)) {
+      try {
+        const items = (JSON.parse(material.toString("utf8")) as { items?: { id?: unknown; format?: unknown; data?: unknown }[] }).items ?? [];
+        const tls = items.find((i) => i.id === "tls" && i.format === "https://tinfoil.sh/key/spki-fp-sha256/v1")?.data;
+        if (typeof tls === "string" && /^[0-9a-f]{64}$/.test(tls)) attestedTlsKeyFp = tls;
+      } catch {
+        // unreadable key list → no attested key
+      }
+    }
+  }
+  return { host, format, hardware, attestedTlsKeyFp, liveTlsKeyFp, tlsKeyMatched: !!liveTlsKeyFp && attestedTlsKeyFp === liveTlsKeyFp, raw: doc };
 }
 
 // Posture mapping for Tinfoil, mirroring teePosture. GREEN: a TEE predicate plus the

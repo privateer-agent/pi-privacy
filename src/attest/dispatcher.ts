@@ -80,10 +80,10 @@ export function capturedHosts(): ReadonlyMap<string, CapturedCert> {
 // well-known document via global fetch — which flows through the dispatcher, so the
 // connect hook records the enclave's SPKI — then reads it back per host. Stronger
 // than httpsTransport: it proves the CONNECTION Pi actually uses ends in the enclave.
-import type { TinfoilTransport } from "./attestation.ts";
+import { tinfoilAttestationUrl, type TinfoilTransport } from "./attestation.ts";
 
-export const dispatcherTransport: TinfoilTransport = async (host) => {
-  const res = await fetch(`https://${host}/.well-known/tinfoil-attestation`);
+export const dispatcherTransport: TinfoilTransport = async (host, nonce) => {
+  const res = await fetch(tinfoilAttestationUrl(host, nonce));
   if (!res.ok) {
     const hint = (await res.text().catch(() => "")).slice(0, 200).trim();
     throw new Error(`HTTP ${res.status} ${res.statusText}${hint ? ` — ${hint}` : ""}`);

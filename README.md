@@ -559,9 +559,10 @@ Every method is feature-detected, so an unsupported sink is skipped, not an erro
 
 - **Tinfoil (SPKI pinning).** Pi's provider requests flow through a process-wide
   `undici` dispatcher that captures the enclave's TLS public-key fingerprint on the
-  *actual inference connection*. That fingerprint is matched against
-  `report_data[0:32]` of the signed SEV-SNP attestation — so "verified" means the
-  channel you're using demonstrably ends inside the enclave.
+  *actual inference connection*. That fingerprint must be in the enclave's list of keys,
+  and the hardware report must be bound to that list and to a fresh nonce of ours
+  (Tinfoil's V3 attestation) — so "verified" means the channel you're using
+  demonstrably ends inside the enclave, now rather than at some earlier time.
 - **NEAR (report body).** A fresh nonce is sent with the attestation request; the
   returned report must carry a TEE signing key and hardware evidence and echo the
   nonce (freshness / anti-replay).
