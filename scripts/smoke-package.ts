@@ -28,7 +28,9 @@ async function main() {
   });
 
   const errors = services.diagnostics.filter((d) => d.type === "error");
-  const reg: any = services.modelRegistry;
+  // Newer Pi hands out a model runtime where older ones had the registry.
+  const svc: any = services;
+  const reg = { find: (p: string, m: string) => svc.modelRegistry?.find(p, m) ?? svc.modelRuntime?.getModel(p, m) };
   const found = ["tinfoil", "nearai", "venice", "ollama"].map((id) => {
     const seed: Record<string, string> = {
       tinfoil: "deepseek-v4-pro",
