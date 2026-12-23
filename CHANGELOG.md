@@ -27,6 +27,11 @@ A green shield now needs the hardware's signature. **Please upgrade.**
   usual address even when a config sent prompts somewhere else. Ollama on another computer
   counted as on-device, and so did Ollama's `:cloud` models, which run on Ollama's servers.
 
+### Added
+
+- **Phala**, with your own key (`PHALA_API_KEY`). `phala/*` is verified the same way: Intel's
+  signature on the gateway, tied to the connection you are on.
+
 ### Changed
 
 - Anything unproven is `tee-unverified`, with the reason in `error`.

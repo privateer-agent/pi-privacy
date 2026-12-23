@@ -36,9 +36,11 @@ export {
   type TinfoilTransport,
   type NearTransport,
   NEARAI_BASE_URL,
+  PHALA_BASE_URL,
   TINFOIL_BASE_URL,
   randomNonce,
   fetchAttestation,
+  fetchPhalaAttestation,
   interpretReport,
   teePosture,
   httpsTransport,
@@ -47,7 +49,7 @@ export {
   tinfoilTeePosture,
 } from "./attest/attestation.ts";
 
-export { verifyNearReport, verifyTdxQuote, verifiedLimits, type TdxFacts, type QuoteVerifier } from "./attest/hardware.ts";
+export { verifyNearReport, verifyPhalaReport, verifyTdxQuote, verifiedLimits, type TdxFacts, type QuoteVerifier } from "./attest/hardware.ts";
 
 export {
   type CapturedCert,

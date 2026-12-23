@@ -2,7 +2,7 @@ import { randomBytes, createHash, X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import type { TLSSocket } from "node:tls";
 import { gunzipSync } from "node:zlib";
-import { verifyNearReport, verifyTinfoilDoc, type QuoteVerifier } from "./hardware.ts";
+import { verifyNearReport, verifyPhalaReport, verifyTinfoilDoc, type QuoteVerifier } from "./hardware.ts";
 
 // Ported from privateer 0.2 (tree-cli/src/providers/attestation.ts). The pure
 // attestation logic is verbatim; what changed for the public package:
@@ -18,6 +18,7 @@ import { verifyNearReport, verifyTinfoilDoc, type QuoteVerifier } from "./hardwa
 const TIMEOUT_MS = 12_000;
 
 export const NEARAI_BASE_URL = "https://cloud-api.near.ai/v1";
+export const PHALA_BASE_URL = "https://inference.phala.com/v1";
 export const TINFOIL_BASE_URL = "https://inference.tinfoil.sh/v1";
 
 // Minimal provider config the attestation calls need (replaces ProviderConfig).
@@ -100,6 +101,27 @@ export async function fetchAttestation(
   try {
     await verifyNearReport(doc, nonce, liveTlsKeyFp, verifyQuote);
     return { ...att, verified: true };
+  } catch (e) {
+    return { ...att, problem: (e as Error).message };
+  }
+}
+
+// Fetch and check the report of Phala's gateway. Public, so it needs no key. It covers the
+// gateway rather than one model: see verifyPhalaReport for what that does and doesn't prove.
+export async function fetchPhalaAttestation(
+  cfg: AttestConfig,
+  modelId: string,
+  transport: NearTransport = getWithPeerKey,
+  verifyQuote?: QuoteVerifier,
+): Promise<Attestation> {
+  const base = (cfg.baseURL ?? PHALA_BASE_URL).replace(/\/+$/, "");
+  const nonce = randomNonce();
+  const { doc, liveTlsKeyFp } = await transport(`${base}/aci/attestation?nonce=${nonce}`, {});
+  const quoted = !!(doc as { attestation?: { evidence?: { quote?: unknown } } } | null)?.attestation?.evidence?.quote;
+  const att: Attestation = { model: modelId, nonce, nonceEchoed: false, hardware: quoted ? ["Intel TDX"] : [], verified: false, raw: doc };
+  try {
+    await verifyPhalaReport(doc, nonce, new URL(base).hostname, liveTlsKeyFp, verifyQuote);
+    return { ...att, nonceEchoed: true, verified: true };
   } catch (e) {
     return { ...att, problem: (e as Error).message };
   }

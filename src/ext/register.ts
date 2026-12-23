@@ -3,7 +3,7 @@
 // Pi ships some of these already (openrouter, fireworks); registering those again
 // would clobber their real model listings with our single seed model, so they're
 // skipped. What's left are the providers Pi has no built-in for — the whole reason
-// a user installs this package and finds tinfoil/nearai/venice/ollama/privateer in
+// a user installs this package and finds tinfoil/nearai/phala/venice/ollama/privateer in
 // their model list at all.
 
 import type { PrivacyProvider } from "../providers/catalog.ts";
@@ -16,6 +16,7 @@ const BUILTIN = new Set(["openrouter", "fireworks"]);
 const SEED_MODELS: Record<string, string> = {
   tinfoil: "deepseek-v4-pro",
   nearai: "zai-org/GLM-5.1-FP8",
+  phala: "qwen/qwen3.8-27b",
   venice: "qwen3-coder-480b-a35b-instruct-turbo",
   ollama: "llama3.1",
   privateer: "near/zai-org/GLM-5.1-FP8",

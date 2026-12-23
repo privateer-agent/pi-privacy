@@ -80,6 +80,16 @@ export const PRIVACY_PROVIDERS: PrivacyProvider[] = [
     note: "cloud.near.ai → API Keys. Confidential-compute TEE; attestation carried in the report body (verified over HTTPS).",
   },
   {
+    id: "phala",
+    label: "Phala (private TEE inference)",
+    tier: "tee-verified",
+    attestable: true,
+    baseUrl: "https://inference.phala.com/v1",
+    api: "openai-completions",
+    keyEnv: "${PHALA_API_KEY}",
+    note: "A Phala (RedPill) API key. The gateway is verified by attestation + live-TLS-key match; it passes prompts only to other enclaves, some run by other companies, which it checks itself.",
+  },
+  {
     id: "venice",
     label: "Venice (no-retention inference)",
     tier: "zdr-policy",

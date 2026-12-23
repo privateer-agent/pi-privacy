@@ -156,6 +156,7 @@ them look the same.
 | `privateer` | Verified TEE → ZDR (by policy) | Posture-aware. The public developer key (`sk-priv-…`) is server-proxied — the proxy mediates attestation, so pi-privacy can't verify the enclave itself and honestly floors it to zero-retention *policy*. **Verified TEE** comes from the in-app **account** channel, which the host (privateer-agent) operates — its own OAuth session + account server + sealed relay — reusing this package's `interpretReport`/`teePosture` and injecting the verdict via `resolveTier` (the picker's ◆ *Verifiable TEE* label is gated on the `privateerVerifiedTee` capability signal) |
 | `tinfoil` | Verified TEE | AMD's or Intel's signature, and a release from Tinfoil's registry; the enclave's TLS key (SPKI) is pinned against the connection Pi actually uses |
 | `nearai` | Verified TEE | Intel's signature on the gateway and the model's machines, bound to a fresh nonce and the connection's TLS key |
+| `phala` | Verified TEE | Intel's signature on Phala's gateway, bound to a fresh nonce and the connection's TLS key; only at an address that passes prompts to other enclaves and nothing else |
 | `openrouter` | ZDR (posture-aware) | `zdr-policy` until enforcement pins routing → `zdr-enforced` |
 | `venice`, `fireworks` | ZDR (by policy) | Provider policy; honest limits noted (e.g. Venice is not TEE-attested) |
 | `ollama`, `custom` | On-device | Detected when the endpoint is a loopback URL |
@@ -570,6 +571,10 @@ your machine, over the connection you are on.
   that isn't in debug mode, and signs our nonce and its TLS key. The gateway's key must be
   the one on the connection. The boot log is replayed to show the software listed is what
   was booted.
+- **Phala.** The gateway you connect to must present an Intel TDX quote that passes the
+  same checks as NEAR's and signs our nonce and a list of its keys, which must include the
+  one on the connection for that hostname. It must also say, on that connection, that it
+  only passes prompts to other enclaves.
 - **ZDR (enforced).** For OpenRouter, requests carry
   `provider: { zdr: true, data_collection: "deny" }`. OpenRouter filters routing to
   compliant providers and returns `404 No allowed providers` when the policy can't be
@@ -583,7 +588,9 @@ your machine, over the connection you are on.
 **What green doesn't prove.** On NEAR, NVIDIA's evidence for the GPU isn't checked, and
 nor is whether the software that booted is a release anyone has reviewed: NEAR publishes no
 list to compare with. On Tinfoil, the machines behind the router are checked by that
-verified router, not here. The check runs when you pick a model or type `/verify`, not on
+verified router, not here. Phala's gateway also passes prompts on, sometimes to another
+company's enclaves such as Chutes or NEAR AI. It checks those, this package doesn't, and
+Phala publishes no list of reviewed releases either. The check runs when you pick a model or type `/verify`, not on
 every request. `/verify` says this too, and prints the raw report so you can take it to
 [nearai/cloud-verifier](https://github.com/nearai/cloud-verifier) or
 [tinfoilsh/tinfoil-cli](https://github.com/tinfoilsh/tinfoil-cli).

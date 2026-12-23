@@ -4,6 +4,7 @@ import { type PrivacyTier, tierFromTeePosture } from "./tiers.ts";
 import {
   fetchTinfoilAttestation,
   fetchAttestation,
+  fetchPhalaAttestation,
   tinfoilTeePosture,
   teePosture,
   httpsTransport,
@@ -32,6 +33,7 @@ export interface VerifyOptions {
   zdrEnforced?: boolean; // OpenRouter: is ZDR routing actively pinned?
   transport?: TinfoilTransport; // inject for tests / to bind to the real connection
   nearTransport?: NearTransport; // inject for tests
+  phalaTransport?: NearTransport; // inject for tests
 }
 
 export async function verifyModelPosture(
@@ -59,6 +61,16 @@ export async function verifyModelPosture(
   if (p?.id === "nearai") {
     try {
       const att = await fetchAttestation({ apiKey: opts.apiKey, baseURL: opts.baseUrl }, modelId, opts.nearTransport);
+      const tp = teePosture(att);
+      return { providerId, modelId, tier: tierFromTeePosture(tp), teePosture: tp, attestation: att, error: att.problem };
+    } catch (e) {
+      return { providerId, modelId, tier: "tee-unverified", error: (e as Error).message };
+    }
+  }
+
+  if (p?.id === "phala") {
+    try {
+      const att = await fetchPhalaAttestation({ baseURL: opts.baseUrl }, modelId, opts.phalaTransport);
       const tp = teePosture(att);
       return { providerId, modelId, tier: tierFromTeePosture(tp), teePosture: tp, attestation: att, error: att.problem };
     } catch (e) {

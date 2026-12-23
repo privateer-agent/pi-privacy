@@ -56,6 +56,30 @@ export const verifyTdxQuote: QuoteVerifier = async (quote) => {
 
 const DSTACK_RUNTIME_EVENT = 0x08000001;
 
+// What the machine was launched to run, as the CPU records it (MRCONFIGID). Version 1 is the
+// software's hash. Version 3 is the hash of a small document around that hash, which the
+// report leaves out. Its other members are all in the boot log or the software list, and
+// most are optional, so it is rebuilt here with each combination of them.
+function launchConfigs(version: number, software: Buffer, logged: Record<string, string>, appCompose: string): Buffer[] {
+  if (version === 1) return [software];
+  if (version !== 3) return [];
+  const provider = JSON.parse(Buffer.from(logged["key-provider"] ?? "7b7d", "hex").toString("utf8")) as { name?: string; id?: string };
+  const scripts = (JSON.parse(appCompose) as { init_script?: string | string[] }).init_script ?? [];
+  const optional: [string, unknown][] = [
+    ["app_id", logged["app-id"]],
+    ["instance_id", logged["instance-id"]],
+    ["key_provider_id", provider.id],
+    ["gpu_policy_hash", logged["gpu-policy-hash"]],
+    ["init_script_hashes", [scripts].flat().map((x) => sha("sha256", x).toString("hex"))],
+    ["app_epoch", logged["app-epoch"] && Buffer.from(logged["app-epoch"], "hex").readUInt32BE()],
+  ];
+  const known = optional.filter(([, v]) => v !== undefined && v !== "");
+  return Array.from({ length: 1 << known.length }, (_, pick) => {
+    const doc = { version: 3, compose_hash: software.toString("hex"), key_provider: provider.name, ...Object.fromEntries(known.filter((_, i) => pick & (1 << i))) };
+    return sha("sha256", "dstack-mr-config-v3:\0", canonicalJson(doc));
+  });
+}
+
 // Replay the boot log to the register the CPU signed, and check that the configuration
 // shown is the one that was booted. Digests are recomputed, never read from the log.
 function checkDstackConfig(eventLog: unknown, appCompose: unknown, facts: TdxFacts): void {
@@ -64,7 +88,7 @@ function checkDstackConfig(eventLog: unknown, appCompose: unknown, facts: TdxFac
   const type = Buffer.alloc(4);
   type.writeUInt32LE(DSTACK_RUNTIME_EVENT);
   let register: Buffer = Buffer.alloc(48);
-  let booted: string | undefined;
+  const logged: Record<string, string> = {};
   for (const e of events) {
     if (e?.imr !== 3) continue;
     let digest: Buffer;
@@ -72,13 +96,13 @@ function checkDstackConfig(eventLog: unknown, appCompose: unknown, facts: TdxFac
       const payload = e.event_payload ? hex(e.event_payload) : Buffer.alloc(0);
       digest = sha("sha384", type, ":", e.event ?? "", ":", payload);
       // The first is the boot measurement; a later one can't replace it.
-      if (e.event === "compose-hash") booted ??= payload.toString("hex");
+      if (e.event) logged[e.event] ??= payload.toString("hex");
     } else digest = hex(e.digest, 48);
     register = sha("sha384", register, digest);
   }
   if (!register.equals(facts.rtMr3)) throw new Error("the boot log doesn't match what the hardware signed");
   const shown = sha("sha256", appCompose);
-  if (booted !== shown.toString("hex") || facts.mrConfigId[0] !== 1 || !facts.mrConfigId.subarray(1, 33).equals(shown)) {
+  if (logged["compose-hash"] !== shown.toString("hex") || !launchConfigs(facts.mrConfigId[0], shown, logged, appCompose).some((c) => c.equals(facts.mrConfigId.subarray(1, 33)))) {
     throw new Error("the software shown isn't the software that was booted");
   }
 }
@@ -129,8 +153,48 @@ export async function verifyTinfoilDoc(doc: unknown, nonceHex: string): Promise<
   return key;
 }
 
+// RFC 8785 for the values Phala's reports use: members sorted by name, whole numbers only.
+function canonicalJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object") return `{${Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => `${JSON.stringify(k)}:${canonicalJson(x)}`).join(",")}}`;
+  if (typeof v === "number" && !Number.isSafeInteger(v)) throw new Error("the report is malformed");
+  return JSON.stringify(v);
+}
+
+/**
+ * Check a Phala report (GET /v1/aci/attestation?nonce=): the gateway we are connected to.
+ *
+ * The quote signs a statement of our nonce and a hash of the gateway's list of keys. That
+ * list names the TLS key of each of its hostnames, so ours must be there for this host.
+ *
+ * The gateway passes prompts on to other enclaves, some run by other companies, and checks
+ * those itself. That is only worth something if it never uses anything else, so a hostname
+ * where it might is refused. It says which on this connection, from software it booted with.
+ */
+export async function verifyPhalaReport(raw: unknown, nonceHex: string, host: string, liveTlsKeyFp: string | undefined, verifyQuote: QuoteVerifier = verifyTdxQuote, now = Date.now()): Promise<void> {
+  const report = raw as { api_version?: unknown; attestation?: { workload_keyset?: { not_after?: unknown; tls_public_keys?: { domain?: unknown; spki_sha256?: unknown }[] }; evidence?: { quote?: unknown; event_log?: unknown; app_compose?: unknown } }; service_capabilities?: { tee_only?: unknown } } | null;
+  const nonce = hex(nonceHex, 32).toString("hex");
+  const keys = report?.attestation?.workload_keyset;
+  const evidence = report?.attestation?.evidence;
+  if (report?.api_version !== "aci/1" || !keys || !evidence) throw new Error("the report is in a format we can't check");
+  if (!liveTlsKeyFp) throw new Error("couldn't read the key of the connection to compare");
+
+  const facts = await withTimeout(verifyQuote(hex(evidence.quote)));
+  const digest = sha("sha256", canonicalJson(keys)).toString("hex");
+  const statement = sha("sha256", `{"keyset_digest":"sha256:${digest}","nonce":"${nonce}","purpose":"aci.report_data.v1"}`);
+  if (!facts.reportData.equals(Buffer.concat([statement, Buffer.alloc(32)]))) throw new Error("the hardware didn't sign these keys for our request");
+  if (typeof keys.not_after !== "number" || now / 1000 >= keys.not_after) throw new Error("the report's keys have expired");
+  const ours = Array.isArray(keys.tls_public_keys) && keys.tls_public_keys.some((k) => k?.domain === host && k.spki_sha256 === liveTlsKeyFp.toLowerCase());
+  if (!ours) throw new Error("this connection doesn't end in the machine the report describes");
+  checkDstackConfig(evidence.event_log, evidence.app_compose, facts);
+  if (report.service_capabilities?.tee_only !== true) throw new Error("this address may pass prompts to machines that aren't enclaves");
+}
+
 /** What a green verdict still doesn't prove. Shown with it, never left to the README. */
 export function verifiedLimits(providerId: string): string {
+  if (providerId === "phala") {
+    return "Checked here: Intel's signature on Phala's gateway, that the software shown is what booted, that it says it only passes prompts to other enclaves, and that this connection ends in it. Not checked: those other enclaves, which can belong to other companies such as Chutes or NEAR AI (the gateway checks them itself), and whether that software is a release anyone has reviewed (Phala publishes no list to compare with).";
+  }
   return providerId === "nearai"
     ? "Checked here: Intel's signature on NEAR's gateway and on each machine listed for this model, that the software shown is what booted, and that this connection ends in that gateway. Not checked: NVIDIA's evidence for the GPU, and whether that software is a release anyone has reviewed (NEAR publishes no list to compare with)."
     : "Checked here: the hardware maker's signature, that the machine runs a release from Tinfoil's public registry, and that this connection ends in it. Not checked: the machines Tinfoil's router passes the request on to. That verified router checks those itself.";

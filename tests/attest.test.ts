@@ -10,7 +10,7 @@ import {
   interpretReport,
   teePosture,
 } from "../src/attest/attestation.ts";
-import { verifyNearReport, type QuoteVerifier } from "../src/attest/hardware.ts";
+import { verifyNearReport, verifyPhalaReport, type QuoteVerifier } from "../src/attest/hardware.ts";
 import { tierFromTeePosture } from "../src/posture/tiers.ts";
 import { verifyModelPosture } from "../src/posture/verify.ts";
 
@@ -136,8 +136,47 @@ test("near: anything that breaks the chain is refused, with the reason", async (
   for (const [name, report, nonce, key, reason] of cases) await assert.rejects(verifyNearReport(report, nonce, key, signed), reason, name);
 });
 
+// A real report from Phala's gateway (2026-12-23), cut the same way.
+const phala = JSON.parse(readFileSync(new URL("./fixtures/phala-report.json", import.meta.url), "utf8"));
+const PHALA = "inference.phala.com";
+const phalaEdit = (edit: (r: any) => void) => { const r = structuredClone(phala.report); edit(r); return r; };
+
+test("phala: a real report, on the connection it describes, checks out", async () => {
+  await verifyPhalaReport(phala.report, phala.nonce, PHALA, phala.key, signed, phala.at);
+  // What the hash covers is the content, not the order the members arrived in.
+  const reordered = phalaEdit((r) => (r.attestation.workload_keyset = Object.fromEntries(Object.entries(r.attestation.workload_keyset).reverse())));
+  await verifyPhalaReport(reordered, phala.nonce, PHALA, phala.key, signed, phala.at);
+});
+
+test("phala: the machine must have been launched for the software it shows", async () => {
+  const launchedForOther: QuoteVerifier = async (q) => { const f = await signed(q); const id = Buffer.from(f.mrConfigId); id[1] ^= 1; return { ...f, mrConfigId: id }; };
+  await assert.rejects(verifyPhalaReport(phala.report, phala.nonce, PHALA, phala.key, launchedForOther, phala.at), /isn't the software that was booted/);
+});
+
+test("phala: anything that breaks the chain is refused, with the reason", async () => {
+  const evil = "ab".repeat(32);
+  type Case = [string, unknown, RegExp, { nonce?: string; host?: string; key?: string | null; at?: number }?];
+  const cases: Case[] = [
+    ["genuine report relayed by someone in the middle", phala.report, /connection doesn't end in/, { key: evil }],
+    ["genuine report, another host's connection", phala.report, /connection doesn't end in/, { host: "api.redpill.ai" }],
+    ["connection key unknown", phala.report, /key of the connection/, { key: null }],
+    ["replayed", phala.report, /didn't sign these keys for our request/, { nonce: evil }],
+    ["TLS key swapped for the attacker's", phalaEdit((r) => r.attestation.workload_keyset.tls_public_keys.forEach((k: any) => (k.spki_sha256 = evil))), /didn't sign these keys/, { key: evil }],
+    ["expired", phala.report, /expired/, { at: phala.report.attestation.workload_keyset.not_after * 1000 }],
+    ["software shown isn't what booted", phalaEdit((r) => (r.attestation.evidence.app_compose += " ")), /isn't the software that was booted/],
+    ["software left out", phalaEdit((r) => delete r.attestation.evidence.app_compose), /doesn't say what software/],
+    ["boot log left out", phalaEdit((r) => delete r.attestation.evidence.event_log), /doesn't say what software|boot log/],
+    ["may use machines that aren't enclaves", phalaEdit((r) => (r.service_capabilities.tee_only = false)), /aren't enclaves/],
+    ["doesn't say", phalaEdit((r) => delete r.service_capabilities), /aren't enclaves/],
+    ["no quote", phalaEdit((r) => delete r.attestation.evidence.quote), /malformed/],
+    ["not a report", { ok: true }, /format/],
+  ];
+  for (const [name, report, reason, o = {}] of cases)
+    await assert.rejects(verifyPhalaReport(report, o.nonce ?? phala.nonce, o.host ?? PHALA, o.key === null ? undefined : o.key ?? phala.key, signed, o.at ?? phala.at), reason, name);
+});
+
 // The bug this replaced: a web server with no enclave says the right words.
-test("a forged report is never green, from either provider", async () => {
+test("a forged report is never green, from any provider", async () => {
   const key = "ab".repeat(32);
   const nearTransport = async (url: string) => ({
     liveTlsKeyFp: key,
@@ -146,6 +185,10 @@ test("a forged report is never green, from either provider", async () => {
   const n = await verifyModelPosture("nearai", "any/model", { apiKey: "x", nearTransport });
   assert.deepEqual([n.tier, n.teePosture], ["tee-unverified", "yellow"]);
   assert.ok(n.error);
+
+  const p = await verifyModelPosture("phala", "any/model", { phalaTransport: async () => ({ doc: phalaEdit((r) => (r.attestation.evidence.quote = "00".repeat(5000))), liveTlsKeyFp: phala.key }) });
+  assert.deepEqual([p.tier, p.teePosture], ["tee-unverified", "yellow"]);
+  assert.ok(p.error);
 
   for (const doc of [(_: string) => makeSevSnpDoc(key), (nonce: string) => makeV3(nonce, key)]) {
     const t = await verifyModelPosture("tinfoil", "any", { transport: async (_h, nonce) => ({ doc: doc(nonce), liveTlsKeyFp: key }) });
