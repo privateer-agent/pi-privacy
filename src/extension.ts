@@ -13,6 +13,7 @@
 // is the session state the gates genuinely share.
 
 import { installAttestationDispatcher, dispatcherTransport } from "./attest/dispatcher.ts";
+import { verifiedLimits } from "./attest/hardware.ts";
 import { PRIVACY_PROVIDERS } from "./providers/catalog.ts";
 import { veniceRequestPatch, openRouterZdrPatch } from "./ext/patches.ts";
 import { verifyModelPosture, type VerifyOptions } from "./posture/verify.ts";
@@ -115,6 +116,7 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
 
     let currentProviderId: string | undefined;
     let currentModelId: string | undefined;
+    let currentBaseUrl: string | undefined;
     // The VERIFIED tier of the current model (attestation result), cached for the PII
     // gate. Undefined until computed → the gate treats "unknown" as not-verified (safe).
     let currentTier: PrivacyTier | undefined;
@@ -327,6 +329,8 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
     // badge reports — the two answering differently would be the worst possible bug
     // in a package whose whole claim is that the badge is earned.
     const postureOpts = (): VerifyOptions => ({
+      // The address prompts really go to, which a config can point away from the provider.
+      baseUrl: currentBaseUrl,
       apiKey: currentProviderId === "nearai" ? nearApiKey() : undefined,
       zdrEnforced: currentProviderId === "openrouter" && enforceOpenRouterZdr,
       transport: useDispatcherTransport && installDispatcher ? dispatcherTransport : undefined,
@@ -449,6 +453,7 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
       }
       currentProviderId = model?.provider;
       currentModelId = model?.id;
+      currentBaseUrl = model?.baseUrl;
       captureUi(ctx);
       currentTier = undefined; // don't show the old model's badge while re-verifying
       paintBadge(); // pending marker until attestation resolves
@@ -456,6 +461,8 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
       // before a turn can start; refreshPosture() re-checks with the verified tier.
       void guardDowngrade(
         effectiveTier(currentProviderId ?? "", {
+          baseUrl: currentBaseUrl,
+          modelId: currentModelId,
           zdrEnforced: currentProviderId === "openrouter" && enforceOpenRouterZdr,
         }),
         ctx,
@@ -805,10 +812,8 @@ export function makePiPrivacyExtension(opts: PiPrivacyOptions = {}) {
           const detail = res.teePosture ? ` [${res.teePosture}]` : "";
           const err = res.error ? ` — ${res.error}` : "";
           ctx.ui?.notify?.(`${info.label}${detail}: ${info.blurb}${err}`, "info");
-          // Then the EVIDENCE. The checks here are pragmatic ones suited to an
-          // interactive agent, not a full verifier — so the report that produced
-          // the verdict has to be inspectable, or "verified" is just our word for
-          // it. Emitting it is what lets a user take the same bytes to
+          if (res.tier === "tee-verified") ctx.ui?.notify?.(verifiedLimits(currentProviderId), "info");
+          // Then the EVIDENCE. Emitting it is what lets a user take the same bytes to
           // nearai/cloud-verifier or tinfoil-cli and check our work.
           if (res.attestation !== undefined) {
             let report: string;

@@ -142,7 +142,7 @@ them look the same.
 
 | Tier | Badge | Evidence | Meaning |
 |---|---|---|---|
-| `tee-verified` | **Verified TEE** | cryptographic | Remote attestation proved genuine enclave hardware **and** the live TLS key matched the report. |
+| `tee-verified` | **Verified TEE** | cryptographic | The hardware vendor's signature was checked on your machine **and** it covers the live TLS key. |
 | `local` | **On-device** | observable | Loopback endpoint — inference runs locally, nothing leaves the machine. |
 | `zdr-enforced` | **ZDR (enforced)** | observable | Zero-retention routing actively pinned — requests only reach non-retaining providers. Policy, not hardware. |
 | `tee-unverified` | **TEE (unconfirmed)** | none | Provider claims a TEE, but attestation was incomplete or unmatched. |
@@ -154,8 +154,8 @@ them look the same.
 | Provider | Tier | How it's checked |
 |---|---|---|
 | `privateer` | Verified TEE → ZDR (by policy) | Posture-aware. The public developer key (`sk-priv-…`) is server-proxied — the proxy mediates attestation, so pi-privacy can't verify the enclave itself and honestly floors it to zero-retention *policy*. **Verified TEE** comes from the in-app **account** channel, which the host (privateer-agent) operates — its own OAuth session + account server + sealed relay — reusing this package's `interpretReport`/`teePosture` and injecting the verdict via `resolveTier` (the picker's ◆ *Verifiable TEE* label is gated on the `privateerVerifiedTee` capability signal) |
-| `tinfoil` | Verified TEE | SEV-SNP attestation; the enclave's TLS key (SPKI) is pinned against the connection Pi actually uses |
-| `nearai` | Verified TEE | Attestation report (Intel TDX + NVIDIA CC) fetched over HTTPS, bound to a fresh nonce |
+| `tinfoil` | Verified TEE | AMD's or Intel's signature, and a release from Tinfoil's registry; the enclave's TLS key (SPKI) is pinned against the connection Pi actually uses |
+| `nearai` | Verified TEE | Intel's signature on the gateway and the model's machines, bound to a fresh nonce and the connection's TLS key |
 | `openrouter` | ZDR (posture-aware) | `zdr-policy` until enforcement pins routing → `zdr-enforced` |
 | `venice`, `fireworks` | ZDR (by policy) | Provider policy; honest limits noted (e.g. Venice is not TEE-attested) |
 | `ollama`, `custom` | On-device | Detected when the endpoint is a loopback URL |
@@ -557,15 +557,19 @@ Every method is feature-detected, so an unsupported sink is skipped, not an erro
 
 ## How verification works
 
-- **Tinfoil (SPKI pinning).** Pi's provider requests flow through a process-wide
-  `undici` dispatcher that captures the enclave's TLS public-key fingerprint on the
-  *actual inference connection*. That fingerprint must be in the enclave's list of keys,
-  and the hardware report must be bound to that list and to a fresh nonce of ours
-  (Tinfoil's V3 attestation) — so "verified" means the channel you're using
-  demonstrably ends inside the enclave, now rather than at some earlier time.
-- **NEAR (report body).** A fresh nonce is sent with the attestation request; the
-  returned report must carry a TEE signing key and hardware evidence and echo the
-  nonce (freshness / anti-replay).
+Everything in an attestation report is written by whoever answers the request, so its
+words prove nothing. A green verdict needs the hardware vendor's **signature**, checked on
+your machine, over the connection you are on.
+
+- **Tinfoil.** Tinfoil's own [verifier](https://github.com/tinfoilsh/tinfoil-js) follows
+  the report to AMD's or Intel's root and checks that the machine runs a release of their
+  router from a public registry. The enclave's TLS key must then be the one a process-wide
+  `undici` dispatcher saw on Pi's connection, and the report must answer a fresh nonce.
+- **NEAR.** The gateway you connect to, and every machine it lists for the model, must each
+  present an Intel TDX quote that leads to Intel's root, comes from an up-to-date machine
+  that isn't in debug mode, and signs our nonce and its TLS key. The gateway's key must be
+  the one on the connection. The boot log is replayed to show the software listed is what
+  was booted.
 - **ZDR (enforced).** For OpenRouter, requests carry
   `provider: { zdr: true, data_collection: "deny" }`. OpenRouter filters routing to
   compliant providers and returns `404 No allowed providers` when the policy can't be
@@ -576,10 +580,16 @@ Every method is feature-detected, so an unsupported sink is skipped, not an erro
   is a *different machine*, so it stays `standard`; calling it on-device would be
   exactly the overclaim this package exists to prevent.
 
-These are *pragmatic* checks suited to an interactive agent, not a replacement for a
-full verifier ([nearai/cloud-verifier](https://github.com/nearai/cloud-verifier),
-[tinfoilsh/tinfoil-cli](https://github.com/tinfoilsh/tinfoil-cli)); `/verify` prints
-the raw report so you can take it to one.
+**What green doesn't prove.** On NEAR, NVIDIA's evidence for the GPU isn't checked, and
+nor is whether the software that booted is a release anyone has reviewed: NEAR publishes no
+list to compare with. On Tinfoil, the machines behind the router are checked by that
+verified router, not here. The check runs when you pick a model or type `/verify`, not on
+every request. `/verify` says this too, and prints the raw report so you can take it to
+[nearai/cloud-verifier](https://github.com/nearai/cloud-verifier) or
+[tinfoilsh/tinfoil-cli](https://github.com/tinfoilsh/tinfoil-cli).
+
+> **Versions up to 0.14.1 did not check the signature.** They looked for the right fields
+> in the report, so a server with no enclave could forge a green verdict. Please upgrade.
 
 ## Programmatic use
 

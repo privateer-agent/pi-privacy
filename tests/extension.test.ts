@@ -40,13 +40,13 @@ function sevSnpTransport(keyHashHex: string): TinfoilTransport {
   };
 }
 
-test("verifyModelPosture(tinfoil) → tee-verified with a matching key", async () => {
+test("verifyModelPosture(tinfoil): a matching key without a checked signature is unverified, and says why", async () => {
   const key = crypto.createHash("sha256").update("k").digest("hex");
   const res = await verifyModelPosture("tinfoil", "deepseek-v4-pro", {
     transport: sevSnpTransport(key),
   });
-  assert.equal(res.tier, "tee-verified");
-  assert.equal(res.teePosture, "green");
+  assert.deepEqual([res.tier, res.teePosture], ["tee-unverified", "yellow"]);
+  assert.match(res.error!, /signature can't be checked/);
 });
 
 test("verifyModelPosture(tinfoil) failure → tee-unverified, not standard", async () => {
@@ -1333,4 +1333,13 @@ test("first-use gate: no inventory means no claim, so no prompt", async () => {
   const res = await pi.handlers["tool_call"]({ toolName: "fetch_docs", input: {} }, ctx);
   assert.equal(res, undefined);
   assert.deepEqual(asks, []);
+});
+
+test("the badge checks the address a redirected provider really uses", async () => {
+  const pi = fakePi();
+  const seen: string[] = [];
+  makePiPrivacyExtension({ installDispatcher: false, onPosture: (r) => seen.push(r.tier) })(pi as any);
+  pi.handlers["model_select"]({ model: { provider: "ollama", id: "qwen3", baseUrl: "http://192.168.1.20:11434/v1" } }, {});
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(seen, ["standard"]);
 });

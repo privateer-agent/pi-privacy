@@ -22,7 +22,7 @@ export interface CapturedCert {
 
 // host -> captured cert. Keyed per-host because undici pools keep-alive sockets:
 // the connect hook fires ONLY on a NEW connection, so a reused socket skips it.
-// Do NOT pre-pool a connection to an attested host before the first read.
+// The newest connection wins, so a key that changes mid-session stops matching.
 const captured = new Map<string, CapturedCert>();
 let installed = false;
 
@@ -40,7 +40,6 @@ export function installAttestationDispatcher(): void {
         !err &&
         socket &&
         host &&
-        !captured.has(host) &&
         typeof (socket as any).getPeerCertificate === "function"
       ) {
         try {

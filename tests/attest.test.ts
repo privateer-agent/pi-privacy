@@ -1,14 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import {
+  fetchTinfoilAttestation,
   interpretTinfoilDoc,
   tinfoilTeePosture,
   interpretReport,
   teePosture,
 } from "../src/attest/attestation.ts";
+import { verifyNearReport, type QuoteVerifier } from "../src/attest/hardware.ts";
 import { tierFromTeePosture } from "../src/posture/tiers.ts";
+import { verifyModelPosture } from "../src/posture/verify.ts";
 
 // Build a synthetic SEV-SNP attestation doc whose report_data[0:32] (at offset
 // 0x50) is `keyHash` — exactly how Tinfoil packs the enclave TLS key fingerprint.
@@ -25,19 +29,18 @@ function makeSevSnpDoc(keyHashHex: string, gzip = false) {
 
 const keyHash = crypto.createHash("sha256").update("enclave-tls-key").digest("hex");
 
-test("tinfoil: matched live key → green (verified TEE)", () => {
+test("tinfoil: a matching key alone is a claim → yellow", () => {
   const att = interpretTinfoilDoc("inference.tinfoil.sh", makeSevSnpDoc(keyHash), keyHash);
   assert.deepEqual(att.hardware, ["AMD SEV-SNP"]);
   assert.equal(att.attestedTlsKeyFp, keyHash);
   assert.equal(att.tlsKeyMatched, true);
-  assert.equal(tinfoilTeePosture(att), "green");
-  assert.equal(tierFromTeePosture(tinfoilTeePosture(att)), "tee-verified");
+  assert.equal(tinfoilTeePosture(att), "yellow");
+  assert.equal(tierFromTeePosture(tinfoilTeePosture(att)), "tee-unverified");
 });
 
 test("tinfoil: gzipped body decodes the same", () => {
   const att = interpretTinfoilDoc("h", makeSevSnpDoc(keyHash, true), keyHash);
   assert.equal(att.tlsKeyMatched, true);
-  assert.equal(tinfoilTeePosture(att), "green");
 });
 
 test("tinfoil: mismatched live key → yellow (attested, unconfirmed)", () => {
@@ -80,14 +83,14 @@ function makeV3(nonce: string, tlsFp: string, over: Record<string, unknown> = {}
 }
 const N = "ab".repeat(32);
 
-test("tinfoil V3: our nonce, the key list and the live key all bound to the report → green", () => {
+test("tinfoil V3: our nonce, the key list and the live key all bound to the report", () => {
   for (const [cpu, hw] of [["sev-snp-report", "AMD SEV-SNP"], ["tdx-quote", "Intel TDX"]]) {
     const att = interpretTinfoilDoc("h", makeV3(N, keyHash, {}, cpu), keyHash, N);
-    assert.deepEqual([att.hardware, att.attestedTlsKeyFp, tinfoilTeePosture(att)], [[hw], keyHash, "green"]);
+    assert.deepEqual([att.hardware, att.attestedTlsKeyFp, att.tlsKeyMatched], [[hw], keyHash, true]);
   }
 });
 
-test("tinfoil V3: replayed, swapped or incomplete documents are never green", () => {
+test("tinfoil V3: replayed, swapped or incomplete documents don't match", () => {
   const evil = crypto.createHash("sha256").update("evil").digest("hex");
   const swapped = { crypto_material: makeV3(N, evil).crypto_material };
   const cases: [string, unknown, string | undefined, string | undefined][] = [
@@ -99,28 +102,75 @@ test("tinfoil V3: replayed, swapped or incomplete documents are never green", ()
     ["another live key", makeV3(N, keyHash), evil, N],
     ["no live key", makeV3(N, keyHash), undefined, N],
   ];
-  for (const [name, doc, live, nonce] of cases) assert.equal(tinfoilTeePosture(interpretTinfoilDoc("h", doc, live, nonce)), "yellow", name);
+  for (const [name, doc, live, nonce] of cases) assert.equal(interpretTinfoilDoc("h", doc, live, nonce).tlsKeyMatched, false, name);
   assert.equal(tinfoilTeePosture(interpretTinfoilDoc("h", makeV3(N, keyHash, { cpu_evidence: {} }), keyHash, N)), "red");
 });
 
-test("near: signing key + hardware + nonce echo → green", () => {
-  const nonce = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"; // 64-hex, like randomNonce
-  const raw = { signing_address: "0xdeadbeef", gpu: "NVIDIA H100", quote: `...${nonce}...` };
-  const att = interpretReport("model-x", nonce, raw);
-  assert.equal(att.signingAddress, "0xdeadbeef");
-  assert.deepEqual(att.hardware, ["NVIDIA"]);
-  assert.equal(att.nonceEchoed, true);
-  assert.equal(teePosture(att), "green");
+// A real report from NEAR's gateway and one model machine (2026-12-23), cut to the parts
+// we read. The signature is Intel's to check and needs its live certificates, so these
+// tests stand in for that one step; scripts/smoke-attest.ts does it for real.
+const near = JSON.parse(readFileSync(new URL("./fixtures/near-report.json", import.meta.url), "utf8"));
+const signed: QuoteVerifier = async (q) => {
+  const b = Buffer.from(q);
+  const td = 48; // quote header
+  return { mrConfigId: b.subarray(td + 184, td + 232), rtMr3: b.subarray(td + 472, td + 520), reportData: b.subarray(td + 520, td + 584) };
+};
+const gatewayKey: string = near.report.gateway_attestation.tls_cert_fingerprint;
+const edited = (edit: (r: any) => void) => { const r = structuredClone(near.report); edit(r); return r; };
+
+test("near: a real report, on the connection it describes, checks out", async () => {
+  await verifyNearReport(near.report, near.nonce, gatewayKey, signed);
 });
 
-test("near: empty nonce does NOT count as echoed (no vacuous match) → not green", () => {
-  // Regression: blob.includes("") is vacuously true, so an externally-supplied empty
-  // nonce (e.g. a server-proxied report omitting it) would otherwise score green even
-  // with an otherwise-complete report. The length guard must reject it.
-  const raw = { signing_address: "0xdeadbeef", gpu: "NVIDIA H100" };
-  const att = interpretReport("model-x", "", raw);
-  assert.equal(att.nonceEchoed, false);
-  assert.notEqual(teePosture(att), "green"); // signing key + hw but no fresh nonce → yellow
+test("near: anything that breaks the chain is refused, with the reason", async () => {
+  const cases: [string, unknown, string, string | undefined, RegExp][] = [
+    ["genuine report relayed by someone in the middle", near.report, near.nonce, "ab".repeat(32), /connection doesn't end in/],
+    ["connection key unknown", near.report, near.nonce, undefined, /key of the connection/],
+    ["replayed", near.report, "ab".repeat(32), gatewayKey, /old/],
+    ["TLS key swapped for the attacker's", edited((r) => (r.gateway_attestation.tls_cert_fingerprint = "ab".repeat(32))), near.nonce, "ab".repeat(32), /aren't the ones the hardware signed/],
+    ["software shown isn't what booted", edited((r) => (r.model_attestations[0].info.tcb_info.app_compose += " ")), near.nonce, gatewayKey, /isn't the software that was booted/],
+    ["boot log edited", edited((r) => r.model_attestations[0].event_log.pop()), near.nonce, gatewayKey, /boot log/],
+    ["no gateway", edited((r) => delete r.gateway_attestation), near.nonce, gatewayKey, /server we connected to/],
+    ["model not run in an enclave", edited((r) => (r.model_attestations = [])), near.nonce, gatewayKey, /no enclave running this model/],
+  ];
+  for (const [name, report, nonce, key, reason] of cases) await assert.rejects(verifyNearReport(report, nonce, key, signed), reason, name);
+});
+
+// The bug this replaced: a web server with no enclave says the right words.
+test("a forged report is never green, from either provider", async () => {
+  const key = "ab".repeat(32);
+  const nearTransport = async (url: string) => ({
+    liveTlsKeyFp: key,
+    doc: { signing_address: "0xfake", nonce: new URL(url).searchParams.get("nonce"), intel_quote: "00", gateway_attestation: { intel_quote: "00".repeat(5000), signing_address: "0xab", tls_cert_fingerprint: key }, model_attestations: [{ intel_quote: "00".repeat(5000) }], gpu: "NVIDIA" },
+  });
+  const n = await verifyModelPosture("nearai", "any/model", { apiKey: "x", nearTransport });
+  assert.deepEqual([n.tier, n.teePosture], ["tee-unverified", "yellow"]);
+  assert.ok(n.error);
+
+  for (const doc of [(_: string) => makeSevSnpDoc(key), (nonce: string) => makeV3(nonce, key)]) {
+    const t = await verifyModelPosture("tinfoil", "any", { transport: async (_h, nonce) => ({ doc: doc(nonce), liveTlsKeyFp: key }) });
+    assert.deepEqual([t.tier, t.teePosture], ["tee-unverified", "yellow"]);
+    assert.ok(t.error);
+  }
+});
+
+test("tinfoil: green needs both a verified document and this connection's key", async () => {
+  const run = (attested: string, live?: string) =>
+    fetchTinfoilAttestation({}, async (_h, nonce) => ({ doc: makeV3(nonce, attested), liveTlsKeyFp: live }), async () => attested);
+  assert.equal(tinfoilTeePosture(await run(keyHash, keyHash)), "green");
+  assert.equal(tinfoilTeePosture(await run(keyHash, "ab".repeat(32))), "yellow");
+  assert.equal(tinfoilTeePosture(await run(keyHash)), "yellow");
+});
+
+test("near: a report graded from its text alone is never green", () => {
+  const nonce = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  const att = interpretReport("model-x", nonce, { signing_address: "0xdeadbeef", gpu: "NVIDIA H100", quote: nonce, verified: true });
+  assert.equal(att.nonceEchoed, true);
+  assert.equal(teePosture(att), "yellow");
+});
+
+test("near: an empty nonce doesn't count as echoed", () => {
+  assert.equal(interpretReport("model-x", "", { signing_address: "0xdeadbeef" }).nonceEchoed, false);
 });
 
 test("near: no material → red", () => {

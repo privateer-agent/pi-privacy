@@ -34,6 +34,7 @@ export {
   type Attestation,
   type TinfoilAttestation,
   type TinfoilTransport,
+  type NearTransport,
   NEARAI_BASE_URL,
   TINFOIL_BASE_URL,
   randomNonce,
@@ -45,6 +46,8 @@ export {
   interpretTinfoilDoc,
   tinfoilTeePosture,
 } from "./attest/attestation.ts";
+
+export { verifyNearReport, verifyTdxQuote, verifiedLimits, type TdxFacts, type QuoteVerifier } from "./attest/hardware.ts";
 
 export {
   type CapturedCert,

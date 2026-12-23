@@ -2,6 +2,7 @@ import { randomBytes, createHash, X509Certificate } from "node:crypto";
 import { request as httpsRequest } from "node:https";
 import type { TLSSocket } from "node:tls";
 import { gunzipSync } from "node:zlib";
+import { verifyNearReport, verifyTinfoilDoc, type QuoteVerifier } from "./hardware.ts";
 
 // Ported from privateer 0.2 (tree-cli/src/providers/attestation.ts). The pure
 // attestation logic is verbatim; what changed for the public package:
@@ -34,17 +35,20 @@ export type TeePosture = "green" | "yellow" | "red";
 // genuine TEE hardware, with a signing key that never leaves the enclave bound to
 // a caller-supplied nonce (report_data = signing_address || nonce).
 //
-// Pragmatic check suited to a TUI: fetch a fresh report bound to our nonce and
-// confirm it carries a TEE signing key plus hardware evidence. We do NOT re-validate
-// the raw NVIDIA/Intel quote chains here — that's the full verifier's job
-// (github.com/nearai/cloud-verifier); expose `raw` so a user can take it there.
+// The claims in a report prove nothing by themselves, so interpretReport only reads them;
+// the verdict comes from verifyNearReport (./hardware.ts), which follows each machine's
+// signature to Intel's root and ties it to our nonce and our connection. Not checked:
+// NVIDIA's evidence for the GPU, and whether the software that booted is a release anyone
+// reviewed (NEAR publishes no list to compare with).
 
 export interface Attestation {
   model: string;
   nonce: string; // the 32-byte hex nonce we sent (freshness / anti-replay)
   signingAddress?: string; // TEE-bound key that signs inference responses
   nonceEchoed: boolean; // our nonce appears in the report → it's fresh, not replayed
-  hardware: string[]; // detected evidence, e.g. ["NVIDIA", "Intel TDX"]
+  hardware: string[]; // hardware the report CLAIMS, e.g. ["NVIDIA", "Intel TDX"]
+  verified: boolean; // the hardware's own signature checks out and covers this connection
+  problem?: string; // why not, when it doesn't
   raw: unknown; // full report, for display + external verification
 }
 
@@ -75,42 +79,34 @@ function deepFindString(obj: unknown, keys: string[]): string | undefined {
   return undefined;
 }
 
-// Fetch and interpret the attestation report for a model. Throws a readable error
-// on missing key / network / HTTP failure so a caller can show "unverified".
-export async function fetchAttestation(cfg: AttestConfig, modelId: string): Promise<Attestation> {
+export type NearTransport = (url: string, headers: Record<string, string>) => Promise<{ doc: unknown; liveTlsKeyFp?: string }>;
+
+// Fetch a model's attestation report and check it. Throws a readable error on missing
+// key / network / HTTP failure so a caller can show "unverified"; a report that arrives
+// but doesn't hold up comes back with `verified: false` and the reason.
+export async function fetchAttestation(
+  cfg: AttestConfig,
+  modelId: string,
+  transport: NearTransport = getWithPeerKey,
+  verifyQuote?: QuoteVerifier,
+): Promise<Attestation> {
   if (!cfg.apiKey) throw new Error("no API key");
   const nonce = randomNonce();
   const url =
     `${baseFor(cfg)}/attestation/report` +
-    `?model=${encodeURIComponent(modelId)}&signing_algo=ecdsa&nonce=${nonce}`;
-
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
-  let raw: unknown;
+    `?model=${encodeURIComponent(modelId)}&signing_algo=ecdsa&nonce=${nonce}&include_tls_fingerprint=true`;
+  const { doc, liveTlsKeyFp } = await transport(url, { authorization: `Bearer ${cfg.apiKey}` });
+  const att = interpretReport(modelId, nonce, doc);
   try {
-    const res = await fetch(url, {
-      headers: { authorization: `Bearer ${cfg.apiKey}` },
-      signal: ac.signal,
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      const hint = body.slice(0, 200).trim();
-      throw new Error(`HTTP ${res.status} ${res.statusText}${hint ? ` — ${hint}` : ""}`);
-    }
-    raw = await res.json();
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
-      throw new Error(`timed out after ${TIMEOUT_MS / 1000}s`);
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
+    await verifyNearReport(doc, nonce, liveTlsKeyFp, verifyQuote);
+    return { ...att, verified: true };
+  } catch (e) {
+    return { ...att, problem: (e as Error).message };
   }
-
-  return interpretReport(modelId, nonce, raw);
 }
 
-// Turn a raw NEAR attestation report into our Attestation posture. Pure.
+// Read what a raw NEAR report claims. Pure, and never a verdict: `verified` is always
+// false here, so a report someone else fetched can't be graded green from its text.
 export function interpretReport(modelId: string, nonce: string, raw: unknown): Attestation {
   const signingAddress = deepFindString(raw, ["signing_address", "signingAddress", "address"]);
   // Hardware evidence is detected by scanning the serialized report for the quote
@@ -126,16 +122,14 @@ export function interpretReport(modelId: string, nonce: string, raw: unknown): A
   // e.g. a server-proxied report rather than one bound to our own randomNonce).
   const nonceEchoed = nonce.length >= 16 && blob.includes(nonce.toLowerCase());
 
-  return { model: modelId, nonce, signingAddress, nonceEchoed, hardware, raw };
+  return { model: modelId, nonce, signingAddress, nonceEchoed, hardware, verified: false, raw };
 }
 
-// Map an attestation to a status color. GREEN: fresh report bound to our nonce with
-// a TEE signing key and hardware evidence. YELLOW: a report came back but it's
-// missing the signing key, hardware evidence, or nonce echo. RED: no material.
+// Map an attestation to a status color. GREEN: the hardware signature was verified.
+// YELLOW: a report came back but wasn't, or couldn't be. RED: no material.
 export function teePosture(att: Attestation): TeePosture {
-  if (!att.signingAddress && att.hardware.length === 0) return "red";
-  if (att.signingAddress && att.hardware.length > 0 && att.nonceEchoed) return "green";
-  return "yellow";
+  if (att.verified) return "green";
+  return !att.signingAddress && att.hardware.length === 0 ? "red" : "yellow";
 }
 
 // ── Tinfoil TEE attestation ──────────────────────────────────────────────────
@@ -145,8 +139,9 @@ export function teePosture(att: Attestation): TeePosture {
 // SEV-SNP predicate, report_data[0:32] is the SHA-256 of the enclave's TLS public
 // key (SPKI DER): TLS terminates inside the enclave, so matching that hash against
 // the key on the connection that served the document proves the channel ends in
-// attested hardware. Pragmatic check — we do NOT re-validate the AMD signature
-// chain or Sigstore measurements (that's github.com/tinfoilsh/tinfoil-cli's job).
+// attested hardware, once the hardware's signature on the report has been checked.
+// Only a V3 document can be (Tinfoil's verifier dropped the older format), so an older
+// one is read for display and never goes green.
 //
 // V3 (asked for with ?nonce=, the only format Tinfoil accepts from 2027-01-16) binds
 // more: report_data is a hash of OUR nonce plus the hashes of a list of the enclave's
@@ -159,7 +154,9 @@ export interface TinfoilAttestation {
   hardware: string[]; // TEE platform(s) the predicate names, e.g. ["AMD SEV-SNP"]
   attestedTlsKeyFp?: string; // report_data[0:32]: hash of the enclave's TLS key
   liveTlsKeyFp?: string; // hash of the TLS key that actually served the document
-  tlsKeyMatched: boolean; // live key is the attested key → channel ends in the enclave
+  tlsKeyMatched: boolean; // live key is the one the document names (a claim until `verified`)
+  verified: boolean; // AMD/Intel signed this document, and it covers this connection's key
+  problem?: string; // why not, when it isn't
   raw: unknown; // full document, for display + external verification
 }
 
@@ -174,18 +171,21 @@ export type TinfoilTransport = (host: string, nonce: string) => Promise<{ doc: u
 export const tinfoilAttestationUrl = (host: string, nonce: string) =>
   `https://${host}/.well-known/tinfoil-attestation?nonce=${nonce}`;
 
-// Node's fetch never exposes the peer certificate, so the default transport drops
-// to https.request and reads the leaf cert off the socket that delivered the body —
-// the binding is only meaningful against that exact connection.
-export const httpsTransport: TinfoilTransport = (host, nonce) =>
+// Node's fetch never exposes the peer certificate, so this drops to https.request and
+// reads the leaf cert off the socket that delivered the body — the binding is only
+// meaningful against that exact connection.
+export const httpsTransport: TinfoilTransport = (host, nonce) => getWithPeerKey(tinfoilAttestationUrl(host, nonce));
+
+export const getWithPeerKey = (href: string, headers: Record<string, string> = {}): Promise<{ doc: unknown; liveTlsKeyFp?: string }> =>
   new Promise((resolve, reject) => {
-    const url = new URL(tinfoilAttestationUrl(host, nonce));
+    const url = new URL(href);
     const req = httpsRequest(
       {
         hostname: url.hostname,
         port: url.port ? Number(url.port) : 443,
         path: url.pathname + url.search,
         method: "GET",
+        headers,
         timeout: TIMEOUT_MS,
         // Force a fresh connection + full TLS handshake every time. A pooled/
         // resumed TLS session skips re-sending the server cert, so
@@ -234,14 +234,25 @@ export const httpsTransport: TinfoilTransport = (host, nonce) =>
 export async function fetchTinfoilAttestation(
   cfg: AttestConfig,
   transport: TinfoilTransport = httpsTransport,
+  verifyDoc: typeof verifyTinfoilDoc = verifyTinfoilDoc,
 ): Promise<TinfoilAttestation> {
   const host = new URL(cfg.baseURL ?? TINFOIL_BASE_URL).host;
   const nonce = randomBytes(32).toString("hex");
   const { doc, liveTlsKeyFp } = await transport(host, nonce);
-  return interpretTinfoilDoc(host, doc, liveTlsKeyFp, nonce);
+  const att = interpretTinfoilDoc(host, doc, liveTlsKeyFp, nonce);
+  if (att.format !== "" && (doc as { format?: unknown } | null)?.format !== TINFOIL_V3) {
+    return { ...att, problem: "the report is in an old format whose signature can't be checked" };
+  }
+  try {
+    const attestedTlsKeyFp = (await verifyDoc(doc, nonce)).toLowerCase();
+    const verified = !!liveTlsKeyFp && attestedTlsKeyFp === liveTlsKeyFp.toLowerCase();
+    return { ...att, attestedTlsKeyFp, tlsKeyMatched: verified, verified, ...(verified ? {} : { problem: "this connection doesn't end in the machine the report describes" }) };
+  } catch (e) {
+    return { ...att, problem: (e as Error).message };
+  }
 }
 
-// Turn a raw attestation document into our posture inputs. Pure and lenient: a
+// Read what an attestation document claims. Pure, and never a verdict. Lenient: a
 // malformed document degrades to "no material" (red) rather than throwing.
 export function interpretTinfoilDoc(
   host: string,
@@ -284,7 +295,7 @@ export function interpretTinfoilDoc(
     !!report &&
     (attestedTlsKeyFp === liveTlsKeyFp || report.includes(Buffer.from(liveTlsKeyFp, "hex")));
 
-  return { host, format, hardware, attestedTlsKeyFp, liveTlsKeyFp, tlsKeyMatched, raw: doc };
+  return { host, format, hardware, attestedTlsKeyFp, liveTlsKeyFp, tlsKeyMatched, verified: false, raw: doc };
 }
 
 const TINFOIL_V3 = "https://tinfoil.sh/predicate/attestation/v3";
@@ -322,15 +333,13 @@ function interpretTinfoilV3(host: string, doc: unknown, liveTlsKeyFp?: string, n
       }
     }
   }
-  return { host, format, hardware, attestedTlsKeyFp, liveTlsKeyFp, tlsKeyMatched: !!liveTlsKeyFp && attestedTlsKeyFp === liveTlsKeyFp, raw: doc };
+  return { host, format, hardware, attestedTlsKeyFp, liveTlsKeyFp, tlsKeyMatched: !!liveTlsKeyFp && attestedTlsKeyFp === liveTlsKeyFp, verified: false, raw: doc };
 }
 
-// Posture mapping for Tinfoil, mirroring teePosture. GREEN: a TEE predicate plus the
-// live TLS key found inside the attested report (channel demonstrably ends in the
-// enclave). YELLOW: a report came back but the binding couldn't be confirmed here.
-// RED: no attestation material at all.
+// Posture mapping for Tinfoil, mirroring teePosture. GREEN: the hardware signature was
+// verified and covers the live TLS key. YELLOW: a report came back but that wasn't
+// established. RED: no attestation material at all.
 export function tinfoilTeePosture(att: TinfoilAttestation): TeePosture {
-  if (att.hardware.length === 0 && !att.attestedTlsKeyFp) return "red";
-  if (att.hardware.length > 0 && att.tlsKeyMatched) return "green";
-  return "yellow";
+  if (att.verified) return "green";
+  return att.hardware.length === 0 && !att.attestedTlsKeyFp ? "red" : "yellow";
 }

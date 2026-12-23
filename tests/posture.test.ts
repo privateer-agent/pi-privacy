@@ -97,3 +97,20 @@ test("verifyModelPosture(privateer): pi-privacy alone sees only the zdr-policy f
   assert.equal(res.tier, "zdr-policy");
   assert.equal(res.teePosture, undefined);
 });
+
+test("effectiveTier: where the prompt goes decides, not the provider's name", () => {
+  const cases: [string, { baseUrl?: string; modelId?: string }, string][] = [
+    ["ollama", {}, "local"],
+    ["ollama", { baseUrl: "http://127.0.0.1:11434/v1", modelId: "qwen3" }, "local"],
+    ["ollama", { baseUrl: "http://192.168.1.20:11434/v1" }, "standard"],
+    ["ollama", { modelId: "gpt-oss:120b-cloud" }, "standard"],
+    ["ollama", { modelId: "kimi-k3:cloud" }, "standard"],
+    ["custom", { baseUrl: "http://localhost:11434/v1", modelId: "kimi-k3:cloud" }, "standard"],
+    ["venice", { baseUrl: "https://api.venice.ai/api/v1" }, "zdr-policy"],
+    ["venice", { baseUrl: "https://proxy.example/v1" }, "standard"],
+    ["venice", { baseUrl: "https://api.venice.ai.evil.example/v1" }, "standard"],
+    ["openrouter", { baseUrl: "https://eu.openrouter.ai/api/v1" }, "zdr-policy"],
+    ["tinfoil", { baseUrl: "https://proxy.example/v1" }, "standard"],
+  ];
+  for (const [id, opts, tier] of cases) assert.equal(effectiveTier(id, opts), tier, `${id} ${JSON.stringify(opts)}`);
+});

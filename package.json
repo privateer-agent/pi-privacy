@@ -1,6 +1,6 @@
 {
   "name": "pi-privacy",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "Privacy posture + TEE attestation for Pi providers: verified confidential-enclave inference, enforced/labeled zero-data-retention (ZDR), and on-device PII detection — honestly graded, so a verified guarantee never reads like a claimed one.",
   "type": "module",
   "license": "MIT",
@@ -69,7 +69,9 @@
     }
   },
   "dependencies": {
-    "undici": "^7.29.0"
+    "@phala/dcap-qvl": "0.5.5",
+    "@tinfoilsh/verifier": "2.1.0",
+    "undici": "7.30.5"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

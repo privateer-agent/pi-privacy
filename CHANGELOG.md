@@ -4,6 +4,38 @@ All notable changes to **pi-privacy** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] — 2026-12-23
+
+A green shield now needs the hardware's signature. **Please upgrade.**
+
+### Security
+
+- **`tee-verified` could be forged.** Up to 0.14.1 the check read a NEAR or Tinfoil
+  report for the right fields (a signing key, the word "TDX", our nonce, a matching TLS
+  key) and never checked who signed it. A server with no enclave could write such a report
+  and be shown as Verified TEE, which also relaxes the PII gate. Reaching you that way
+  takes control of the endpoint, or of the connection to it, and that is exactly the case
+  attestation exists for.
+- Both providers are now checked to the hardware vendor's root, on your machine: Intel's
+  through `@phala/dcap-qvl`, AMD's and Intel's through Tinfoil's own `@tinfoilsh/verifier`,
+  which also checks the code against Tinfoil's public release registry.
+- NEAR's report is now bound to the connection's TLS key, so a genuine report passed on by
+  someone in the middle doesn't count. Every machine listed for the model is checked, and
+  a model NEAR only resells can't be verified.
+
+- **The address decides, not the provider's name.** The badge checked Tinfoil's or NEAR's
+  usual address even when a config sent prompts somewhere else. Ollama on another computer
+  counted as on-device, and so did Ollama's `:cloud` models, which run on Ollama's servers.
+
+### Changed
+
+- Anything unproven is `tee-unverified`, with the reason in `error`.
+- `interpretReport` and `interpretTinfoilDoc` only read what a report claims. Their result
+  is never green by itself.
+- `/verify` says what was checked and what wasn't.
+- Tinfoil is asked for its V3 attestation, the only format it serves from 2027-01-16.
+- `undici` 7.30.5, for its security fixes.
+
 ## [0.14.1] — 2026-09-07
 
 A description that fits the shelf it sits on.

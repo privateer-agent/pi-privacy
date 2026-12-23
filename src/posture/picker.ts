@@ -13,7 +13,7 @@
 // model_select → verifyModelPosture path runs and the badge shows the real verdict.
 
 import { PROVIDER_BY_ID, isLocalEndpoint } from "../providers/catalog.ts";
-import { effectiveTier } from "./effective.ts";
+import { effectiveTier, onDeviceTier } from "./effective.ts";
 import { type PrivacyTier, tierRank } from "./tiers.ts";
 
 // The subset of a Pi Model we need to rank it. Structural, so it accepts a full
@@ -51,11 +51,12 @@ export interface PickerEntry {
 export function capabilityTier(
   providerId: string | undefined,
   baseUrl: string | undefined,
-  opts: { zdrEnforced?: boolean; verifiedTee?: boolean } = {},
+  opts: { zdrEnforced?: boolean; verifiedTee?: boolean; modelId?: string } = {},
 ): PrivacyTier {
-  if (isLocalEndpoint(baseUrl)) return "local";
+  if (isLocalEndpoint(baseUrl)) return onDeviceTier(opts.modelId);
   return effectiveTier(providerId ?? "", {
     baseUrl,
+    modelId: opts.modelId,
     zdrEnforced: opts.zdrEnforced,
     verifiedTee: opts.verifiedTee,
   });
@@ -103,7 +104,7 @@ export function pickerEntry(
     provider === "privateer"
       ? verifiedTee
       : !!(provider && PROVIDER_BY_ID[provider]?.attestable);
-  const tier = capabilityTier(provider, model.baseUrl, { zdrEnforced: opts.zdrEnforced, verifiedTee });
+  const tier = capabilityTier(provider, model.baseUrl, { modelId: model.id, zdrEnforced: opts.zdrEnforced, verifiedTee });
   const { glyph, label } = capabilityBadge(tier, attestable);
   return { model, capabilityTier: tier, rank: tierRank(tier), glyph, label, attestable };
 }

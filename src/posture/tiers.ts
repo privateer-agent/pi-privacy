@@ -10,7 +10,7 @@
 
 // Strongest → weakest. Ordered so a picker can sort by privacy strength.
 export type PrivacyTier =
-  | "tee-verified" // attestation ran, enclave genuine, live TLS key matched the report
+  | "tee-verified" // the hardware vendor's signature checked out and covers the live TLS key
   | "tee-unverified" // provider claims a TEE; attestation incomplete/unconfirmed (TeePosture "yellow")
   | "local" // loopback endpoint — inference on-device, nothing leaves the machine
   | "zdr-enforced" // zero-retention actively pinned this session (e.g. OpenRouter ZDR routing on)
@@ -42,8 +42,8 @@ export const TIERS: Record<PrivacyTier, TierInfo> = {
     verifiability: "cryptographic",
     posture: "green",
     blurb:
-      "Confidential-enclave inference, cryptographically verified: remote attestation " +
-      "proved genuine TEE hardware and the live TLS key matched the attestation report.",
+      "Confidential-enclave inference, cryptographically verified: the hardware vendor's " +
+      "signature was checked on this machine, and it covers the TLS key of the connection.",
   },
   "tee-unverified": {
     tier: "tee-unverified",
